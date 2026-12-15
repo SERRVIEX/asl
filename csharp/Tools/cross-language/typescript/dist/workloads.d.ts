@@ -1,0 +1,15 @@
+export declare function benchmark(): string;
+export declare function binarytrees(): string;
+export declare function bulkcopy(): string;
+export declare function bulkfill(): string;
+export declare function dispatch(): string;
+export declare function dynamiclookup(): string;
+export declare function mandelbrot(): string;
+export declare function nbody(): string;
+export declare function nqueens(): string;
+export declare function properties(): string;
+export declare function sort(): string;
+export declare function stress(): string;
+export declare function structstorage(): string;
+export declare function wordcount(): string;
+export declare const workloads: Readonly<Record<string, () => string>>;

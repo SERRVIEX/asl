@@ -1,0 +1,9 @@
+start:     panel(div(h2('Hierarchy') ul(li('Camera') li('Player') li('Light')))) panel(div('Nothing selected'))
+clicked:   dirty=true
+selected:  panel(div(h2('Hierarchy') ul(li('Camera') li('Player') li('Light')))) panel(div(h2('Inspector') button div('name: Player' 'health: 100')))
+folded:    panel(div(h2('Hierarchy') ul(li('Camera') li('Player') li('Light')))) panel(div(h2('Inspector') button ''))
+idle:      did=false renders=3
+row:       {"height":20}
+row:hover: {"height":20,"background":"#2d5c88"}
+screens:   'hud' div(h2('Inspector') button div('name: Player' 'health: 100')) depth=2
+closed:    'hud'

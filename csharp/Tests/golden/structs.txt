@@ -1,0 +1,4 @@
+copies=2100000
+passed=20001300000
+operator=200000,400000
+origin=3,4

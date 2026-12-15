@@ -1,0 +1,9 @@
+rooms 12, reachable 425
+monsters 11, killed 3, turns 400
+player hp 14/30 gold 17 potions 1 armour 1
+bag 3 items worth 17, coins 3, potions 0, plate 0
+log 19 lines, last: guard dies
+refused: rat is dead and cannot attack
+loaded budget 20
+save: floor 1 turn 400 at 31,7 hp 14 gold 17 carrying 3
+screen: {"kind":"panel","title":"Dungeon","children":[{"kind":"label","text":"Floor 1","size":18,"colour":"#fff","children":null},{"kind":"bar","label":"health","value":14,"max":30,"colour":"#c33","fill":46},{"kind":"bar","label":"gold","value":17,"max":100,"colour":"#cc3","fill":17},{"kind":"panel","title":"Bag","children":[{"kind":"label","text":"3 items worth 17","size":14,"colour":"#ddd","children":null},{"kind":"label","text":"potions: 1","size":14,"colour":"#ddd","children":null}]},{"kind":"panel","title":"Log","children":[{"kind":"label","text":"rat dies","size":12,"colour":"#999","children":null},{"kind":"label","text":"you hits guard for 3","size":12,"colour":"#999","children":null},{"kind":"label","text":"guard dies","size":12,"colour":"#999","children":null}]}]}

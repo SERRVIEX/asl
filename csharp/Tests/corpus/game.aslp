@@ -1,0 +1,7 @@
+# The game, as a project.
+#
+# Nothing here names a source file. `sources` is a directory, taken whole and recursively, so adding a
+# file to it is adding it to the program - which is what a project is for. The standard library is not
+# named either: the runner finds it.
+name     Roguelike
+sources  game

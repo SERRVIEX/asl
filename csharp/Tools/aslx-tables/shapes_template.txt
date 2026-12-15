@@ -1,0 +1,123 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using ASL.Bytecode;
+
+namespace ASL.Image;
+
+/// <summary>
+/// What each opcode's instructions look like, as Forge reads them: whether there is a result (none, a register, a
+/// slot), what the symbol is (none, a type, a field, a method), how many operands and of which kinds (a value: register,
+/// parameter, slot, constant or none; a block; a symbol), and which extras it carries. Made from every shape the
+/// compiler produced over the whole test suite (<c>ASLX_RECORD_SHAPES=path</c> records them), each operand that holds
+/// a value open to any kind of value. An opcode the table does not have is not one Forge runs.
+/// </summary>
+internal static class ASLXShapes
+{
+    private static readonly string? RecordTo = Environment.GetEnvironmentVariable("ASLX_RECORD_SHAPES");
+    private static readonly HashSet<string> Recorded = [];
+
+    // Data any instruction may carry: a number or a text it does not read does nothing
+    private const byte AnyExtras = ASLXInstruction.ExtraInteger | ASLXInstruction.ExtraReal | ASLXInstruction.ExtraText;
+
+    /// <summary>One opcode's shape.</summary>
+    /// <param name="Results">Bit 0 no result, bit 1 a register, bit 3 a slot (one bit per value of the result flags);
+    /// an instruction that may write a register may write a slot.</param>
+    /// <param name="Symbols">The symbol it may name: '-' none, 't' a type, 'x' a field, 'm' a method.</param>
+    /// <param name="Fixed">The first operands, each the kinds it may be: 'v' a value, 'b' a block.</param>
+    /// <param name="Tail">The kinds every operand after them may be.</param>
+    /// <param name="Least">The fewest operands.</param>
+    /// <param name="Most">The most (255: no bound but the format's).</param>
+    /// <param name="Extras">The extras beyond <see cref="AnyExtras"/> it may carry.</param>
+    private sealed record Shape(int Results, string Symbols, string[] Fixed, string Tail, int Least, int Most, int Extras);
+
+    private static readonly Dictionary<Op, Shape> Table = new()
+    {
+@@TABLE@@
+    };
+
+    // The extras these must carry: the name a dynamic site asks for, a switch's cases
+    private static byte Required(Op op) => op switch
+    {
+        Op.DynamicGet or Op.DynamicSet or Op.DynamicCall or Op.DynamicInvoke => ASLXInstruction.ExtraMember,
+        Op.Switch => ASLXInstruction.ExtraCases,
+        _ => 0,
+    };
+
+    /// <summary>Why an instruction does not have its opcode's shape, or null when it does.</summary>
+    public static string? Check(ASLXInstruction ip, ASLXVerifier.Kind[] kinds)
+    {
+        if (RecordTo is not null) Note(Describe(ip, kinds));
+        if (!Table.TryGetValue((Op)ip.Op, out Shape? shape)) return "not an instruction this runtime runs";
+        int result = 1 << (ip.Flags & 3);
+        int results = shape.Results | ((shape.Results & 2) != 0 ? 8 : 0);
+        if ((results & result) == 0) return (ip.Flags & 1) == 0 ? "it needs a result" : "it has a result it may not";
+        char symbol = ip.Symbol < 0 ? '-' : ip.Symbol < kinds.Length ? SymbolLetter(kinds[ip.Symbol]) : '?';
+        if (!shape.Symbols.Contains(symbol)) return symbol == '-' ? "it names no symbol" : "it names a symbol it may not";
+        int count = ip.Operands.Length;
+        if (count < shape.Least || count > shape.Most) return $"it has {count} operands";
+        for (int i = 0; i < count; i++)
+        {
+            string allowed = i < shape.Fixed.Length ? shape.Fixed[i] : shape.Tail;
+            char kind = ip.Operands[i].Kind switch
+            {
+                ASLXOperand.Block => 'b',
+                ASLXOperand.Symbol => 's',
+                _ => 'v',
+            };
+            if (!allowed.Contains(kind)) return $"operand {i} is a {(kind == 'b' ? "block" : kind == 's' ? "symbol" : "value")}";
+        }
+
+        byte extras = ip.Extras;
+        if ((extras & ~(AnyExtras | shape.Extras)) != 0) return "it carries what it may not";
+        byte required = Required((Op)ip.Op);
+        if ((extras & required) != required) return "it lacks what it must carry";
+        return null;
+    }
+
+    // u module, t type, q type parameter, x field, e enum member, a parameter, m method
+    internal static char SymbolLetter(ASLXVerifier.Kind kind) => kind switch
+    {
+        ASLXVerifier.Kind.Module => 'u',
+        ASLXVerifier.Kind.Type => 't',
+        ASLXVerifier.Kind.TypeParameter => 'q',
+        ASLXVerifier.Kind.Field => 'x',
+        ASLXVerifier.Kind.EnumMember => 'e',
+        ASLXVerifier.Kind.Parameter => 'a',
+        ASLXVerifier.Kind.Method => 'm',
+        _ => '?',
+    };
+
+    /// <summary>Notes something while shapes are recorded (then true: let it pass); false otherwise.</summary>
+    internal static bool Note(string line)
+    {
+        if (RecordTo is not { } path) return false;
+        lock (Recorded)
+        {
+            if (Recorded.Add(line)) File.AppendAllText(path, line + "\n");
+        }
+
+        return true;
+    }
+
+    private static string Describe(ASLXInstruction ip, ASLXVerifier.Kind[] kinds)
+    {
+        static char Letter(ASLXOperand o, ASLXVerifier.Kind[] kinds) => o.Kind switch
+        {
+            ASLXOperand.Register => 'r',
+            ASLXOperand.Parameter => 'p',
+            ASLXOperand.Block => 'b',
+            ASLXOperand.Symbol => o.Index < kinds.Length ? SymbolLetter(kinds[o.Index]) : '?',
+            ASLXOperand.None => 'n',
+            ASLXOperand.Slot => 's',
+            ASLXOperand.Integer => 'i',
+            ASLXOperand.Real => 'f',
+            _ => '?',
+        };
+
+        string symbol = ip.Symbol < 0 ? "-" : ip.Symbol < kinds.Length ? SymbolLetter(kinds[ip.Symbol]).ToString() : "?";
+        return $"{(Op)ip.Op}\t{ip.Flags & 3}\t{symbol}\t{ip.Type.Kind}\t{new string([.. ip.Operands.Select(o => Letter(o, kinds))])}\t{ip.Extras}";
+    }
+}

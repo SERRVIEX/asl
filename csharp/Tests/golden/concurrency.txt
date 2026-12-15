@@ -1,0 +1,9 @@
+pending=yes
+chunks=65536,65536,65536,65536
+solid=13233,13156,13172,13215
+checksum=663233,697675,485320,695732
+agrees=yes
+tallied=yes
+blocks=52776
+order=sync,micro,then,async1
+caught=no chunk there

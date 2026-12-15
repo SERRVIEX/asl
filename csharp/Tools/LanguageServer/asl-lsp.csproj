@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- ASL's language server (diagnostics — the lint among them —, hover, go to definition, references, rename,
+       completion) over stdio: the VS Code extension's server/ (Tools/vscode/build.mjs publishes it there) -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <AssemblyName>asl-lsp</AssemblyName>
+    <RootNamespace>ASL.LanguageServer</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../ASL.csproj" />
+  </ItemGroup>
+</Project>

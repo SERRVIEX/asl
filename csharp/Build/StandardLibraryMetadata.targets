@@ -1,0 +1,79 @@
+<Project>
+  <!-- Hashing is cheap and needs neither an external runtime nor the ASL source compiler. Line endings do not count:
+       a text file hashes the same with LF or CR LF, so a checkout on any platform builds. The
+       generator builds with this check disabled so it can replace a missing or stale catalog. -->
+  <UsingTask TaskName="ASLCheckLibraryMetadata" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Inputs ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Manifest ParameterType="System.String" Required="true" />
+      <Root ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        const string repair = "Regenerate with: dotnet run --project Tools/library-metadata/ASL.LibraryMetadata.csproj -c Release -- --root .";
+        if (!File.Exists(Manifest))
+        {
+            Log.LogError("ASL's runtime library metadata is missing. " + repair);
+            return false;
+        }
+        var expected = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string line in File.ReadAllLines(Manifest))
+        {
+            if (line.Length < 67 || line[64] != ' ' || line[65] != ' ')
+            {
+                Log.LogError("ASL's runtime library hash inventory is invalid. " + repair);
+                return false;
+            }
+            expected.Add(line.Substring(66), line.Substring(0, 64));
+        }
+        bool valid = true;
+        foreach (var input in Inputs)
+        {
+            // These items are project-relative. FullPath may resolve a symlink differently from
+            // MSBuildProjectDirectory (for example /var versus /private/var on macOS).
+            string relative = input.ItemSpec.Replace('\\', '/');
+            // A text file (no NUL byte) is hashed with each CR LF read as LF: a checkout with Windows line endings
+            // hashes as the committed file does (Tools/library-metadata's ContentHash, the Rust side's content_sha256)
+            byte[] bytes = File.ReadAllBytes(input.GetMetadata("FullPath"));
+            if (Array.IndexOf(bytes, (byte)0) < 0)
+            {
+                var text = new List<byte>(bytes.Length);
+                for (int i = 0; i < bytes.Length; i++)
+                    if (bytes[i] != (byte)13 || i + 1 >= bytes.Length || bytes[i + 1] != (byte)10) text.Add(bytes[i]);
+                bytes = text.ToArray();
+            }
+            string actual;
+            using (var sha = SHA256.Create()) actual = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "");
+            string hash;
+            if (!expected.TryGetValue(relative, out hash) ||
+                !string.Equals(hash, actual, StringComparison.OrdinalIgnoreCase))
+            {
+                Log.LogError("ASL's runtime library metadata is stale or modified: " + relative + ". " + repair);
+                valid = false;
+            }
+            expected.Remove(relative);
+        }
+        foreach (string missing in expected.Keys)
+        {
+            Log.LogError("ASL's runtime library metadata references a removed input: " + missing + ". " + repair);
+            valid = false;
+        }
+        if (!valid) return false;
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="CheckASLStandardLibraryMetadata" BeforeTargets="PrepareForBuild"
+          Condition="'$(SkipStandardLibraryMetadataCheck)' != 'true'">
+    <ItemGroup>
+      <_ASLLibraryInput Include="Semantics/*.cs;Syntax/*.cs;Lexing/*.cs;Parsing/*.cs;Bytecode/*.cs;Image/*.cs;Runtime/*.cs;Tools/library-metadata/*.cs;Library/**/*.asl;Source.cs;Diagnostics.cs;ASL.csproj;Scripting/StandardLibrary.cs;Tools/library-metadata/ASL.LibraryMetadata.csproj;Build/StandardLibraryMetadata.targets;Library/Runtime/standard-library.aslx;Library/Runtime/standard-library.fingerprint" />
+    </ItemGroup>
+    <ASLCheckLibraryMetadata Inputs="@(_ASLLibraryInput)"
+                             Manifest="$(MSBuildProjectDirectory)/Library/Runtime/standard-library.sha256"
+                             Root="$(MSBuildProjectDirectory)" />
+  </Target>
+</Project>

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable><Optimize>true</Optimize><EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>minimal-asl</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Protocol.cs;ASLWorkload.cs" />
+    <Reference Include="ASL"><HintPath>$(ASLRuntimePath)</HintPath></Reference>
+  </ItemGroup>
+  <Target Name="RequireFrozenRuntime" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(ASLRuntimePath)')" Text="Pass -p:ASLRuntimePath=/absolute/path/to/frozen/ASL.dll; this project never builds the engine." />
+  </Target>
+</Project>

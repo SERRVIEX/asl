@@ -1,0 +1,231 @@
+{
+  "Module": {
+    "prefix": "module",
+    "body": ["module ${1:Game.Name}", "{", "\t$0", "}"],
+    "description": "A module: types, functions and fields of its own"
+  },
+  "Import": {
+    "prefix": "import",
+    "body": ["import { ${2:List} } from ${1:System.Collections};"],
+    "description": "Names from a module"
+  },
+  "Class": {
+    "prefix": "class",
+    "body": [
+      "public class ${1:Name}",
+      "{",
+      "\tpublic ${2:name}: ${3:string};",
+      "",
+      "\tpublic ${1:Name}(${2:name}: ${3:string})",
+      "\t{",
+      "\t\tself.${2:name} = ${2:name};",
+      "\t}",
+      "",
+      "\t$0",
+      "}"
+    ],
+    "description": "A class with a field and its constructor"
+  },
+  "Class extends": {
+    "prefix": "classx",
+    "body": [
+      "public class ${1:Name} extends ${2:Base}",
+      "{",
+      "\tpublic ${1:Name}(${3})",
+      "\t{",
+      "\t\tsuper(${4});",
+      "\t}",
+      "",
+      "\tpublic override function ${5:update}(${6:delta}: double)",
+      "\t{",
+      "\t\t$0",
+      "\t}",
+      "}"
+    ],
+    "description": "A class that extends another and overrides a method"
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": ["public struct ${1:Vec}", "{", "\tpublic ${2:x}: ${3:float};", "\t$0", "}"],
+    "description": "A value: copied on assignment"
+  },
+  "Interface": {
+    "prefix": "interface",
+    "body": ["public interface ${1:IName}", "{", "\tfunction ${2:act}(${3}): ${4:void};", "}"],
+    "description": "An interface"
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": ["public enum ${1:State} { ${2:Idle}, ${3:Moving}, ${4:Dead} }"],
+    "description": "An enum"
+  },
+  "Type": {
+    "prefix": "type",
+    "body": ["type ${1:Item} = { ${2:id}: ${3:string}, ${4:count}: ${5:int} };"],
+    "description": "A shape"
+  },
+  "Function": {
+    "prefix": "fn",
+    "body": ["function ${1:name}(${2:value}: ${3:int}): ${4:int}", "{", "\t$0", "}"],
+    "description": "A function"
+  },
+  "Async function": {
+    "prefix": "afn",
+    "body": ["async function ${1:load}(${2}): Promise<${3:void}>", "{", "\tconst ${4:result} = await ${5:fetch(\"https://\")};", "\t$0", "}"],
+    "description": "An async function: it stops at each await and goes on when the promise settles"
+  },
+  "Method": {
+    "prefix": "method",
+    "body": ["public function ${1:name}(${2}): ${3:void}", "{", "\t$0", "}"],
+    "description": "A method"
+  },
+  "Field": {
+    "prefix": "field",
+    "body": ["public ${1:name}: ${2:int} = ${3:0};"],
+    "description": "A field"
+  },
+  "Foreach": {
+    "prefix": "foreach",
+    "body": ["foreach (const ${1:item} in ${2:items})", "{", "\t$0", "}"],
+    "description": "Each item"
+  },
+  "Foreach pair": {
+    "prefix": "foreachkv",
+    "body": ["foreach (const [${1:key}, ${2:value}] in ${3:map})", "{", "\t$0", "}"],
+    "description": "Each key and value of a map"
+  },
+  "For": {
+    "prefix": "for",
+    "body": ["for (let ${1:i} = 0; ${1:i} < ${2:count}; ${1:i}++)", "{", "\t$0", "}"],
+    "description": "A counted loop"
+  },
+  "If": {
+    "prefix": "if",
+    "body": ["if (${1:condition})", "{", "\t$0", "}"],
+    "description": "If"
+  },
+  "If else": {
+    "prefix": "ife",
+    "body": ["if (${1:condition})", "{", "\t$2", "}", "else", "{", "\t$0", "}"],
+    "description": "If, else"
+  },
+  "Switch": {
+    "prefix": "switch",
+    "body": ["switch (${1:state})", "{", "\tcase ${2:State.Idle}:", "\t\t$0", "\t\tbreak;", "\tdefault:", "\t\tbreak;", "}"],
+    "description": "A switch"
+  },
+  "Try catch": {
+    "prefix": "try",
+    "body": ["try", "{", "\t$1", "}", "catch (${2:Exception} e)", "{", "\t$0", "}"],
+    "description": "Try, catch"
+  },
+  "Throw": {
+    "prefix": "throw",
+    "body": ["throw new ${1:InvalidOperationException}(\"${2:why}\");"],
+    "description": "Throw"
+  },
+  "Fetch JSON": {
+    "prefix": "fetch",
+    "body": [
+      "const ${1:res} = await fetch(\"${2:https://api.example.com/}\");",
+      "if (!${1:res}.ok) { throw new IOException(\"${3:request failed}: \" + ${1:res}.status); }",
+      "const ${4:data} = await ${1:res}.json();"
+    ],
+    "description": "GET a URL and read its JSON (its domain approved by the host)"
+  },
+  "Fetch POST": {
+    "prefix": "fetchpost",
+    "body": [
+      "const ${1:res} = await fetch(\"${2:https://api.example.com/}\", {",
+      "\tmethod: \"${3:POST}\",",
+      "\theaders: { \"Content-Type\": \"application/json\" },",
+      "\tbody: JSON.stringify(${4:{ }}),",
+      "});"
+    ],
+    "description": "Send JSON: POST, PUT, PATCH, DELETE..."
+  },
+  "New promise": {
+    "prefix": "promise",
+    "body": ["new Promise<${1:int}>((resolve, reject) => {", "\t$0", "})"],
+    "description": "A promise settled by hand"
+  },
+  "Set timeout": {
+    "prefix": "timeout",
+    "body": ["setTimeout(() => {", "\t$0", "}, ${1:1000});"],
+    "description": "Run once, later"
+  },
+  "Set interval": {
+    "prefix": "interval",
+    "body": ["const ${1:timer} = setInterval(() => {", "\t$0", "}, ${2:1000});"],
+    "description": "Run every so often (clearInterval to stop)"
+  },
+  "Component": {
+    "prefix": "comp",
+    "body": [
+      "type ${1:Name}Props = { ${2:title}: ${3:string} };",
+      "",
+      "function ${1:Name}({ ${2:title} }: ${1:Name}Props): Tag",
+      "{",
+      "\treturn <View cls=\"${4:panel}\">",
+      "\t\t<Text>{${2:title}}</Text>$0",
+      "\t</View>;",
+      "}"
+    ],
+    "description": "A UI component"
+  },
+  "useState": {
+    "prefix": "state",
+    "body": ["const [${1:value}, set${1/(.*)/${1:/capitalize}/}] = useState(${2:0});"],
+    "description": "A value the component keeps between renders"
+  },
+  "useEffect": {
+    "prefix": "effect",
+    "body": ["useEffect(() => {", "\t$0", "}, [${1}]);"],
+    "description": "Runs after a render when its dependencies change"
+  },
+  "Property": {
+    "prefix": "prop",
+    "body": [
+      "public ${1:name}: ${2:int} { get; set; } = ${3:0};"
+    ],
+    "description": "An automatic property"
+  },
+  "Computed property": {
+    "prefix": "propget",
+    "body": [
+      "public ${1:size}: ${2:int} { get { return ${3:0}; } }"
+    ],
+    "description": "A computed property"
+  },
+  "Indexer": {
+    "prefix": "indexer",
+    "body": [
+      "public self[${1:index}: int]: ${2:T}",
+      "{",
+      "\tget { return ${3:items}[${1:index}]; }",
+      "\tset { ${3:items}[${1:index}] = value; }",
+      "}"
+    ],
+    "description": "An indexer with read and write access"
+  },
+  "Operator": {
+    "prefix": "operator",
+    "body": [
+      "public static operator ${1:+}(a: ${2:Vec}, b: ${2:Vec}): ${2:Vec}",
+      "{",
+      "\treturn ${3:new Vec()};",
+      "}"
+    ],
+    "description": "A binary operator"
+  },
+  "Conversion": {
+    "prefix": "conversion",
+    "body": [
+      "public static ${1|implicit,explicit|} operator(value: ${2:Money}): ${3:int}",
+      "{",
+      "\treturn ${4:value.amount};",
+      "}"
+    ],
+    "description": "A conversion operator"
+  }
+}

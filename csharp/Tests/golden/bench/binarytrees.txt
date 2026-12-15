@@ -1,0 +1,9 @@
+stretch 17: 262143
+65536 trees of depth 4: 2031616
+16384 trees of depth 6: 2080768
+4096 trees of depth 8: 2093056
+1024 trees of depth 10: 2096128
+256 trees of depth 12: 2096896
+64 trees of depth 14: 2097088
+16 trees of depth 16: 2097136
+long-lived 16: 131071

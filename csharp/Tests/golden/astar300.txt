@@ -1,0 +1,6 @@
+grid=300x300
+cost=598
+expanded=3280
+pushed=5245
+stale=0
+checksum=32466661

@@ -1,0 +1,9 @@
+generics=-194613213
+virtual=50944000
+interface=183040000
+structs=350533728
+delegates=1337095248
+named=1272024176
+allocated=1345094336
+strings=228890
+arrays=1024,0

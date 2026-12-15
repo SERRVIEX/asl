@@ -1,0 +1,4 @@
+fib(25)=75025
+depth(900)=900
+isEven(1000)=true
+ackermann(2,3)=9

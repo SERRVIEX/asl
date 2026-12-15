@@ -1,0 +1,9 @@
+levels=asset<wall>,256
+virtual=asset:wall,resource:todo
+iface=asset<wall>/256;buy milk/8
+extends=asset<wall>
+self-generic=256
+as=buy milk
+cast=8
+failed-as=true
+total=264

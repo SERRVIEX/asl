@@ -1,0 +1,12 @@
+ToString=Point(1,2),{"n":0}
+Equals=true,false,false
+identity=true,false
+hash=true,false
+type=Point,Example.Point
+typeof=true,false
+typeofPrim=true,false
+is=true,false
+as=true,true
+enum=blue,2,true
+convert=7,2,44,65
+string=4,233,n=4,true,1.5

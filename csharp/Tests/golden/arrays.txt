@@ -1,0 +1,6 @@
+zeroed=5/0
+squares=140
+listed=8/31
+sorted=11234569
+jagged=5/110
+strings=arc-scripting-language

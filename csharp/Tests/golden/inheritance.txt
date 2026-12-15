@@ -1,0 +1,7 @@
+Player Ana(100) shield=10 eff=110
+Rat(20) eff=22
+BOSS Ogre(500) eff=550
+damage=80
+named=BOSS Ogre(500)
+is=true,false,true
+total=662

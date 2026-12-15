@@ -1,0 +1,10 @@
+direct=42
+capture=70
+two=20,12
+fold=20
+escaped=42
+field=105
+predicate=2
+loop=0,1,2
+captured-object=5
+method-group=-8

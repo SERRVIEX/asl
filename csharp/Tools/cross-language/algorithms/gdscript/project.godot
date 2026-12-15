@@ -1,0 +1,16 @@
+config_version=5
+
+[application]
+config/name="ASL GDScript algorithms"
+run/main_scene="res://main.tscn"
+run/flush_stdout_on_print=true
+
+[debug]
+file_logging/enable_file_logging=false
+file_logging/enable_file_logging.pc=false
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+
+[audio]
+driver/enable_input=false

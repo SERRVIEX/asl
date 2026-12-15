@@ -1,0 +1,135 @@
+{
+  "name": "asl",
+  "displayName": "ASL",
+  "description": "ASL: its grammar, snippets, file icons, its language server (diagnostics, hover, go to definition, references, rename, completion) and a preview of compiled .aslx files",
+  "version": "0.3.1",
+  "publisher": "asl",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Linters"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "asl",
+        "aliases": [
+          "ASL",
+          "asl"
+        ],
+        "extensions": [
+          ".asl"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/asl.svg",
+          "dark": "./icons/asl.svg"
+        }
+      },
+      {
+        "id": "aslx",
+        "aliases": [
+          "ASL image",
+          "aslx"
+        ],
+        "extensions": [
+          ".aslx"
+        ],
+        "icon": {
+          "light": "./icons/aslx.svg",
+          "dark": "./icons/aslx.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "asl",
+        "scopeName": "source.asl",
+        "path": "./syntaxes/asl.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "asl",
+        "path": "./snippets/asl.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "asl.restartServer",
+        "title": "ASL: Restart the Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "ASL",
+      "properties": {
+        "asl.libraryPath": {
+          "type": "string",
+          "default": "",
+          "description": "The standard library's folder (its .asl files). Empty: the workspace's csharp/Library, else the one built into ASL."
+        },
+        "asl.server.path": {
+          "type": "string",
+          "default": "",
+          "description": "The language server (asl-lsp.dll). Empty: the one in this extension's server/ folder."
+        },
+        "asl.server.dotnet": {
+          "type": "string",
+          "default": "",
+          "description": "The dotnet to run it with. Empty: found where installers put it."
+        }
+      }
+    },
+    "customEditors": [
+      {
+        "viewType": "asl.aslxPreview",
+        "displayName": "ASL Image Preview",
+        "selector": [
+          {
+            "filenamePattern": "*.aslx"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
+    "configurationDefaults": {
+      "[asl]": {
+        "editor.inlineSuggest.enabled": false,
+        "editor.quickSuggestions": {
+          "other": "on",
+          "comments": "off",
+          "strings": "off"
+        },
+        "editor.quickSuggestionsDelay": 0,
+        "editor.wordBasedSuggestions": "off",
+        "editor.suggest.showWords": false,
+        "editor.suggestOnTriggerCharacters": true,
+        "editor.suggestSelection": "first",
+        "editor.suggest.preview": true,
+        "editor.suggest.showStatusBar": true,
+        "editor.parameterHints.enabled": true,
+        "editor.autoIndent": "full",
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true,
+        "editor.detectIndentation": false,
+        "editor.autoClosingBrackets": "always",
+        "editor.formatOnType": true,
+        "editor.formatOnPaste": true,
+        "editor.defaultFormatter": "asl.asl"
+      }
+    }
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onLanguage:asl",
+    "onCustomEditor:asl.aslxPreview"
+  ],
+  "devDependencies": {
+    "esbuild": "0.24.0",
+    "vscode-jsonrpc": "8.2.0",
+    "vscode-languageclient": "9.0.1"
+  }
+}

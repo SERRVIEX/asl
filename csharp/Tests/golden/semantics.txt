@@ -1,0 +1,9 @@
+dispatch square/4 square/4 circle/0
+is false true as true
+cast InvalidCastException
+faults DivideByZero NullReference OutOfRange Exception
+unwind finally ran, caught outside
+bits 48 255 240 1024 256 -48
+bits64 0 1099511627776 -128 -0.125
+strings true false true
+struct 34 994

@@ -1,0 +1,17 @@
+.DS_Store
+node_modules/
+
+# .NET (only the C# side: rust/src/bin is the Rust programs' sources)
+csharp/**/bin/
+csharp/**/obj/
+*.user
+.vs/
+
+# Rust
+rust/target/
+
+# The VS Code extension, packed
+*.vsix
+
+# The language server is shipped built, without its debug symbols
+csharp/Tools/vscode/server/*.pdb

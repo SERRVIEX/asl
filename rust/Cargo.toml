@@ -1,0 +1,17 @@
+[package]
+name = "asl"
+version = "0.1.0"
+edition = "2021"
+description = "The ASL compiler and Forge runtime in Rust"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
+
+[features]
+# Times every script function (ForgeProfile), for finding what a UI spends its time on; never in a shipped build
+profile = []

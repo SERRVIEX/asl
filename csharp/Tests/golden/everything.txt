@@ -1,0 +1,16 @@
+values: 60 checks, all pass
+operators: 33 checks, all pass
+text: 37 checks, all pass
+classes: 40 checks, all pass
+interfaces: 9 checks, all pass
+generics: 12 checks, all pass
+structs: 16 checks, all pass
+enums: 13 checks, all pass
+any: 71 checks, all pass
+unions: 13 checks, all pass
+objects: 30 checks, all pass
+closures: 18 checks, all pass
+flow: 15 checks, all pass
+collections: 41 checks, all pass
+library: 34 checks, all pass
+total: 442 checks, 0 failed

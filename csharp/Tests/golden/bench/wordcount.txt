@@ -1,0 +1,6 @@
+words=1000000
+distinct=20000
+present=20000
+total=1000000
+report-length=1490
+report-head=w0=47;w1=51;w2=50;w3=55;w4=47;w5=40;w6=5

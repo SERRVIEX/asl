@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable><Optimize>true</Optimize><EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>minimal-control</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Protocol.cs;NativeWorkload.cs;GlobalUsings.cs;../csharp/NBody.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,5 @@
+virtual=player,enemy
+damage=70
+isDamageable=true,false
+struct=(1,2) (99,2)
+operator=(100,4)

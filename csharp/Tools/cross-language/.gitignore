@@ -1,0 +1,6 @@
+!**/*.csproj
+__pycache__/
+# Local benchmark results and process captures can contain machine-specific information.
+results/
+*.gcdump
+background-processes-*.txt

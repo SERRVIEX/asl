@@ -1,0 +1,19 @@
+[package]
+name = "chunks"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "protocol.rs"
+
+[[bin]]
+name = "chunks-native"
+path = "native.rs"
+
+[[bin]]
+name = "chunks-asl"
+path = "asl.rs"
+
+[dependencies]
+asl = { path = "../../../../../rust" }

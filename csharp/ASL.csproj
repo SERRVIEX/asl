@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Keep the compiler and interpreter optimized even in a debug build of the host. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>ASL</AssemblyName>
+    <RootNamespace>ASL</RootNamespace>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Optimize>true</Optimize>
+    <DebugType>portable</DebugType>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="**/*.cs" Exclude="Frame/**;Tests/**;Tools/**;bin/**;obj/**" />
+    <EmbeddedResource Include="Library/**/*.asl" LogicalName="lib/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Library/Runtime/standard-library.aslx" LogicalName="lib-runtime.aslx"
+                      Condition="Exists('Library/Runtime/standard-library.aslx')" />
+    <EmbeddedResource Include="Library/Runtime/standard-library.fingerprint" LogicalName="lib-runtime.fingerprint"
+                      Condition="Exists('Library/Runtime/standard-library.fingerprint')" />
+    <InternalsVisibleTo Include="ASL.Tests" />
+    <InternalsVisibleTo Include="asl-run" />
+    <InternalsVisibleTo Include="asl-lsp" />
+    <InternalsVisibleTo Include="aslc" />
+    <InternalsVisibleTo Include="asl-library-metadata" />
+  </ItemGroup>
+  <Import Project="Build/StandardLibraryMetadata.targets" />
+</Project>
