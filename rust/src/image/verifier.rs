@@ -117,7 +117,11 @@ impl ASLXVerifier {
                 break;
             }
 
-            limit += ip.integer.max(1);
+            let words = ip.integer.max(1);
+            if words > ASLXFormat::MOST_REGISTERS as i64 - limit {
+                return ASLXFormat::MOST_REGISTERS as i64 + 1;
+            }
+            limit += words;
         }
 
         limit
@@ -535,8 +539,8 @@ impl ASLXVerifier {
     fn check_calls(file: &ASLXFile, problems: &mut Vec<String>) -> ASLXResult<()> {
         let mut bodies: HashMap<i32, &ASLXFunction> = HashMap::new();
         for function in &file.functions {
-            if function.symbol >= 0 {
-                bodies.entry(function.symbol).or_insert(function);
+            if function.symbol >= 0 && bodies.insert(function.symbol, function).is_some() {
+                return Err(ASLXException::one(format!("{}: method {} has more than one body", function.name, function.symbol)));
             }
         }
 
@@ -558,6 +562,12 @@ impl ASLXVerifier {
                     }
 
                     let Some(callee) = bodies.get(&ip.symbol) else { continue };
+                    if ip.flags & ASLXInstruction::HAS_RESULT != 0 && Self::class_of(ip.r#type.kind) != Self::class_of(callee.return_type.kind) {
+                        return Err(ASLXException::one(format!(
+                            "{}: block {} uses the wrong result class for {}", function.name, b, callee.name
+                        )));
+                    }
+
                     let values: Vec<&ASLXOperand> = ip.operands.iter().filter(|o| o.kind != ASLXOperand::BLOCK).collect();
                     if values.len() != callee.parameter_types.len() {
                         problems.push(format!(
@@ -1041,6 +1051,12 @@ impl ASLXVerifier {
         let words = registers.div_ceil(64);
         if words == 0 {
             return Ok(());
+        }
+
+        // Bound the product as well as the two dimensions. Each block keeps a bit per register.
+        const MAX_FLOW_WORDS: usize = (64 << 20) / std::mem::size_of::<u64>();
+        if blocks > MAX_FLOW_WORDS / words {
+            return Err(ASLXException::one(format!("{}: register data flow exceeds the verification budget", function.name)));
         }
 
         let mut into: Vec<Vec<u64>> = vec![vec![u64::MAX; words]; blocks];

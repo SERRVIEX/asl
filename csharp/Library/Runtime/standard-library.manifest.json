@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "inputSha256": "db01a24ce78142f925ab467e9f2ea7b26a71955ea06a866e573216082ad89721",
-  "artifactSha256": "5a31c49c40f0a43453742fcb91fe3852caaa9f18cea312f34d5d727de3ae13dd",
+  "inputSha256": "c6bad9b83f99a0b08d9b6cb11cc0e921cee0f9f9c911b88601d58df752f2d395",
+  "artifactSha256": "2c6003c6c4eff7ad8a344d53441ca33e8e37d79a5c85a396a5903f2ae1071264",
   "librarySha256": "316de7863cbf035105ac39d21907a7a44a42d6faa4cd4020e078d5d566b1d056",
   "aslxVersion": 2,
   "compilerVersion": "asl 1",
@@ -160,7 +160,7 @@
     },
     {
       "path": "Image/ASLXCodec.cs",
-      "sha256": "694424cc4c6c201a3a76ade08119c67b0259fca58466c37de447adcc63fad069"
+      "sha256": "7b05ac03d09d509a48b370d2916ab7d628c7b109387cfc5b09d67c8fb12d7502"
     },
     {
       "path": "Image/ASLXCompactMetadata.cs",
@@ -172,11 +172,11 @@
     },
     {
       "path": "Image/ASLXHost.cs",
-      "sha256": "9e27b205cdf8e68fef0f0dc77b116b2ce86eda5da44df5fa5f1b60c6cd82559f"
+      "sha256": "84eebb44520f544757ee7a7e102ae508b64b01801067db38b86a67b0a54fd39f"
     },
     {
       "path": "Image/ASLXLinker.cs",
-      "sha256": "e961da3d33f82153c4c3e7ac9fc91a31641075b8613407697c51de7634d50a50"
+      "sha256": "62e491e0262fb2b368f1e5a4ff99b5d2657aac950d0e8ecf53da4a83dc9c1d91"
     },
     {
       "path": "Image/ASLXOrigins.cs",
@@ -192,7 +192,7 @@
     },
     {
       "path": "Image/ASLXVerifier.cs",
-      "sha256": "38c79250ebabbca896195c16a276e51697847fcb3cf9327b86a2431000b7ca02"
+      "sha256": "f384372fbafdfb7caa661acc36072c904f90e69f7f83983185777c6e2c7d328b"
     },
     {
       "path": "Lexing/Lexer.cs",

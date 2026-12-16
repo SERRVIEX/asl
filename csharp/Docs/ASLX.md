@@ -79,7 +79,7 @@ sections      in the order of the directory
 | offset | size | field |
 |---|---|---|
 | 0 | 8 | magic `41 53 4C 58 0D 0A 1A 0A` (`ASLX\r\n\x1a\n`: a text-mode copy or a truncated transfer breaks it) |
-| 8 | 2 | format version, `1` |
+| 8 | 2 | format version, `2` |
 | 10 | 2 | flags: bit 0 `DEBUG` (a DEBUG section is present), bit 1 `STRIPPED` (names only a debugger reads are gone), bit 2 `NO_STDLIB` (compiled without the standard library). Other bits are 0 |
 | 12 | 4 | section count |
 | 16 | 32 | source hash: SHA-256 of the source set (below) |
@@ -337,9 +337,48 @@ The names a host calls by (functions, types, fields) stay.
    `uses System.IO.File.readText(string): string — refused by this host: why`.
 4. **Run** the static initialisers in order; then the host calls exports.
 
+## Hosting mods
+
+Compile mod source with your own compiler and keep the bytecode cache under host control.
+The ASLX hash detects corruption. Anyone who edits a file can also recompute its hash.
+Use `ASLX.Check` in C# or `ASLX::check` in Rust to verify and link without executing
+static initializers. Loading the image can run those initializers.
+
+Supply the host profile yourself. This C# example compiles a mod with no application
+natives and refuses the file I/O module.
+
+```csharp
+using ASL;
+using ASL.Image;
+
+var host = new ASLXHost
+{
+    Natives = [],
+    Refused = [("System.IO", "File access is disabled for mods")],
+};
+using var script = ASLScript.Forge(source, new ASLOptions { Host = host });
+```
+
+| Host setting | Effect |
+| --- | --- |
+| C# `Natives = []`, Rust `natives: Some(vec![])` | Deny all application-defined native declarations. |
+| A list of name and signature pairs | Grant only matching application natives. List each overload separately. |
+| No list, C# `null` or Rust `None` | The host imposes no native allowlist. This is the default for trusted integrations. |
+| `Refused` | Deny a qualified name and its descendants. This applies to native references and the program’s own direct references. |
+
+The allowlist covers application natives. Standard-library imports are resolved separately.
+Bind only the operations a mod needs. Set network access, time limits and memory limits
+through the [hosting options](docs/22-hosting.md). A malformed native or refusal list in
+a host profile is a configuration error. An empty native list and a missing list have
+different meanings.
+
+When linking on a worker, pass the host profile to `Link`. Loading the result once
+inherits that policy. An explicitly supplied profile must have the same native grants
+and refused names. If permissions change, link the original image again before loading.
+
 ## Verifier
 
-Everything a runtime relies on is checked before any symbol is made:
+The verifier checks the following properties before linking.
 
 * **Sections**: the content hash; sections inside the file, in order, each to its end; counts no larger than the
   bytes left; strings valid WTF-8.
@@ -379,24 +418,33 @@ Everything a runtime relies on is checked before any symbol is made:
   `out` parameter, or a struct method's receiver). For such a parameter, a call to a function of the file passes one of
   those addresses. A struct method's receiver may also be a struct value or a box.
 * **Caps**: at most 65,536 functions, 1,000,000 instructions in one function, 65,536 registers and 65,536 slots in one
-  function, 255 operands in one instruction, 2,000,000 symbols and types; strings at most 16 MB together.
+  function and 255 operands in one instruction. Each of the symbol, type, string and native tables
+  is limited to 2,000,000 entries. String data is limited to 16 MiB in total. The register analysis
+  allows up to 64 MiB of bitset data per function, separate from the script's runtime memory limit.
 * **Budget and natives**: the BUDGET numbers and the natives list are what the code and symbols say.
 
-The verifier is linear in the size of the file (the register check is a forward data-flow over the blocks, bounded by
-blocks × registers / 64 words), so a hostile file cannot make it hang.
+Each method symbol can have only one body. For calls with a known body and a result,
+the call and callee must agree on the result class (integer, floating point, reference,
+struct or void). This complements the parameter checks above.
 
-What the verifier does not prove: the IR's registers carry no declared types, so the checks above are on value
-classes, not on exact types. The verifier keeps numbers from being used as references or addresses wherever a class
-tells them apart. It does not prove these:
+The verifier checks **value classes**. It cannot prove the exact type of every object,
+array element or call result. A successful check alone does not establish that arbitrary
+third-party bytecode is safe to execute.
 
-* that a reference is of the class an instruction expects (a field read from an object of another class);
-* that an element loaded from an array has the element type the array was made with;
-* that a call's result has its callee's return type.
+### Validation tests
 
-The runtime checks some of these: casts, dynamic access and bounds. A file compiled by a trusted `aslc` is safe. A
-file crafted by hand to confuse types inside these limits is refused only where a check above catches it. A host that
-loads compiled files from people it does not trust should compile their source itself (`.asl`, then its cache), or
-accept only files that its own compiler made.
+Both runtimes use the same valid fixture, deterministic container mutations and seeded
+bytecode checks. The randomized tests recalculate the image hash and stop after linking.
+A mutation may leave a valid program, for example by changing a constant. The structural
+tests require rejection for every deliberately invalid case.
+
+From the repository root, run the checks with the default 1,500 mutations per seed.
+Set `ASLX_FUZZ_ROUNDS` to increase the number per seed in both commands.
+
+```sh
+dotnet test csharp/Tests -c Release --filter 'FullyQualifiedName~ASLX|FullyQualifiedName~HostBindingTests'
+cargo test --manifest-path rust/Cargo.toml --release --test aslx --test aslx_container --test host_bindings
+```
 
 ## Determinism
 

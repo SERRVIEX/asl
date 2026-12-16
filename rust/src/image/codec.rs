@@ -886,6 +886,9 @@ impl ASLXCodec {
         {
             let mut r = section(ASLXFormat::SECTION_STRINGS, "STRINGS");
             let count = r.count(1)?;
+            if count > ASLXFormat::MOST_ENTRIES as usize {
+                return Err(r.bad("too many strings"));
+            }
             let mut strings = Vec::with_capacity(count);
             let mut total: i64 = 0;
             for i in 0..count {
@@ -982,6 +985,9 @@ impl ASLXCodec {
         {
             let mut r = section(ASLXFormat::SECTION_IMPORTS, "IMPORTS");
             let count = r.count(2)?;
+            if count > ASLXFormat::MOST_ENTRIES as usize {
+                return Err(r.bad("too many imports"));
+            }
             file.imports.reserve(count);
             for _ in 0..count {
                 let mut import = ASLXImport::new(r.byte()?);
@@ -1020,6 +1026,9 @@ impl ASLXCodec {
             }
 
             let natives = r.count(3)?;
+            if natives > ASLXFormat::MOST_ENTRIES as usize {
+                return Err(r.bad("too many natives"));
+            }
             for _ in 0..natives {
                 let symbol = r.uvar()?;
                 let name = str_(&mut r)?;
@@ -1076,11 +1085,15 @@ impl ASLXCodec {
                     return Err(r.bad(format!("{} uses too many registers", function.name)));
                 }
 
-                let blocks = r.count(1)?;
+                // Every block needs a length and at least one four-byte instruction.
+                let blocks = r.count(5)?;
+                if blocks > ASLXFormat::MOST_INSTRUCTIONS as usize {
+                    return Err(r.bad("too many blocks"));
+                }
                 let mut instructions: i64 = 0;
                 function.blocks.reserve(blocks);
                 for _ in 0..blocks {
-                    let length = r.count(3)?;
+                    let length = r.count(4)?;
                     instructions += length as i64;
                     if instructions > ASLXFormat::MOST_INSTRUCTIONS {
                         return Err(r.bad(format!("{} has too many instructions", function.name)));

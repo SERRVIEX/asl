@@ -766,6 +766,7 @@ internal static class ASLXCodec
         {
             ASLXReaderSpan r = Section(ASLXFormat.SectionStrings, "STRINGS");
             int count = r.Count();
+            if (count > ASLXFormat.MostEntries) throw r.Bad("too many strings");
             var strings = new string[count];
             long total = 0;
             for (int i = 0; i < count; i++)
@@ -843,6 +844,7 @@ internal static class ASLXCodec
         {
             ASLXReaderSpan r = Section(ASLXFormat.SectionImports, "IMPORTS");
             int count = r.Count(2);
+            if (count > ASLXFormat.MostEntries) throw r.Bad("too many imports");
             for (int i = 0; i < count; i++)
             {
                 var import = new ASLXImport { Kind = r.Byte() };
@@ -868,6 +870,7 @@ internal static class ASLXCodec
             }
 
             int natives = r.Count(3);
+            if (natives > ASLXFormat.MostEntries) throw r.Bad("too many natives");
             for (int i = 0; i < natives; i++)
             {
                 file.Natives.Add(new ASLXNative { Symbol = r.UVar(), Name = Str(ref r), Signature = Str(ref r) });
@@ -904,12 +907,14 @@ internal static class ASLXCodec
                 for (int i = 0; i < parameters; i++) function.ParameterTypes[i] = BcType(ref r);
                 function.RegisterCount = r.UVar();
                 if (function.RegisterCount > ASLXFormat.MostRegisters) throw r.Bad($"{function.Name} uses too many registers");
-                int blocks = r.Count();
+                // Every block needs a length and at least one four-byte instruction.
+                int blocks = r.Count(5);
+                if (blocks > ASLXFormat.MostInstructions) throw r.Bad("too many blocks");
                 function.Blocks = new ASLXInstruction[blocks][];
                 long instructions = 0;
                 for (int b = 0; b < blocks; b++)
                 {
-                    int length = r.Count(3);
+                    int length = r.Count(4);
                     instructions += length;
                     if (instructions > ASLXFormat.MostInstructions) throw r.Bad($"{function.Name} has too many instructions");
                     var block = new ASLXInstruction[length];

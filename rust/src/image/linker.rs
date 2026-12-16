@@ -918,9 +918,9 @@ impl<'a> ASLXLinker<'a> {
         // A host native is one the program's declarations make (the host's API); the library's are the runtime's own
         let Some(host) = self.host else { return };
         let Some(provided) = &host.natives else { return };
-        let signatures: HashSet<&str> = provided.iter().map(|(_, s)| s.as_str()).collect();
+        let allowed: HashSet<(&str, &str)> = provided.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
         for (index, name, signature) in &expected {
-            if *index < self.imports || signatures.contains(signature.as_str()) {
+            if *index < self.imports || allowed.contains(&(name.as_str(), signature.as_str())) {
                 continue;
             }
 

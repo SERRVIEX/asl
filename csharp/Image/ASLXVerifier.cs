@@ -133,7 +133,9 @@ internal static class ASLXVerifier
         foreach (ASLXInstruction ip in function.Blocks[0])
         {
             if (ip.Op != (byte)Op.Alloca) break;
-            limit += Math.Max(ip.Integer, 1);
+            long words = Math.Max(ip.Integer, 1);
+            if (words > ASLXFormat.MostRegisters - limit) return ASLXFormat.MostRegisters + 1L;
+            limit += words;
         }
 
         return limit;
@@ -398,7 +400,10 @@ internal static class ASLXVerifier
         var bodies = new Dictionary<int, ASLXFunction>();
         foreach (ASLXFunction function in file.Functions)
         {
-            if (function.Symbol >= 0) bodies.TryAdd(function.Symbol, function);
+            if (function.Symbol >= 0 && !bodies.TryAdd(function.Symbol, function))
+            {
+                fail($"{function.Name}: method {function.Symbol} has more than one body");
+            }
         }
 
         foreach (ASLXFunction function in file.Functions)
@@ -417,6 +422,11 @@ internal static class ASLXVerifier
                 foreach (ASLXInstruction ip in function.Blocks[b])
                 {
                     if ((Op)ip.Op is not (Op.Call or Op.CallVirt or Op.CallIface) || !bodies.TryGetValue(ip.Symbol, out ASLXFunction? callee)) continue;
+                    if ((ip.Flags & ASLXInstruction.HasResult) != 0 && ClassOf(ip.Type.Kind) != ClassOf(callee.ReturnType.Kind))
+                    {
+                        fail($"{function.Name}: block {b} uses the wrong result class for {callee.Name}");
+                    }
+
                     ASLXOperand[] values = [.. ip.Operands.Where(o => o.Kind != ASLXOperand.Block)];
                     if (values.Length != callee.ParameterTypes.Length)
                     {
@@ -769,6 +779,13 @@ internal static class ASLXVerifier
         int blocks = function.Blocks.Length;
         int words = (function.RegisterCount + 63) / 64;
         if (words == 0) return;
+        // Bound the product as well as the two dimensions. Each block keeps a bit per register.
+        const int maxFlowWords = (64 << 20) / sizeof(ulong);
+        if ((long)blocks * words > maxFlowWords)
+        {
+            throw new ASLXException($"{function.Name}: register data flow exceeds the verification budget");
+        }
+
         var into = new ulong[blocks][];
         var reached = new bool[blocks];
         for (int b = 0; b < blocks; b++)

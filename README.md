@@ -130,6 +130,9 @@ Console.WriteLine(script.Call<string>("craftable", 8)); // Torch, Workbench, Che
 The [hosting guide](csharp/Docs/docs/22-hosting.md) covers native functions, promises, and execution
 limits. For Rust, see the [runner’s implementation](rust/src/bin/asl-run.rs).
 
+For community mods, compile the source yourself and [set a host policy](csharp/Docs/ASLX.md#hosting-mods).
+An empty native list denies application natives. Omitting the list leaves them unrestricted.
+
 ## Build a UI
 
 ASL’s UI library follows React and React Native. [Frame](https://github.com/SERRVIEX/frame) connects these components to Godot. Components return markup, hooks hold state, and

@@ -134,16 +134,18 @@ impl dyn ASLScript {
     /// part of [`load`](<dyn ASLScript>::load) a host may do ahead of time, then loading it with
     /// [`load_linked`](<dyn ASLScript>::load_linked). The linked file loads once, or is disposed when it is not loaded.
     pub fn link(image: &[u8], host: Option<&crate::image::host::ASLXHost>) -> Result<ASLLinkedFile, ASLXException> {
-        Ok(ASLLinkedFile::new(ASLX::link(image, host)?))
+        Ok(ASLLinkedFile::new(ASLX::link(image, host)?, host))
     }
 
     /// Loads a file linked by [`link`](<dyn ASLScript>::link): its static initialisers run. A linked file loads once.
+    /// Omit the host to use the linked permissions, or supply the same native signatures
+    /// and refused names. A change requires linking again.
     ///
     /// # Panics
     /// It was loaded or disposed already (the C# `InvalidOperationException`).
     pub fn load_linked(linked: &ASLLinkedFile, options: Option<ASLOptions>) -> Result<Rc<dyn ASLScript>, ASLScriptError> {
         let options = options.unwrap_or_default();
-        let script: Rc<dyn ASLScript> = <dyn ASLScript>::load_linked_script(linked.take(), &options)?;
+        let script: Rc<dyn ASLScript> = <dyn ASLScript>::load_linked_script(linked.take(options.host.as_deref())?, &options)?;
         Ok(script)
     }
 

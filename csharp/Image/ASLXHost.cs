@@ -106,20 +106,44 @@ public sealed class ASLXHost
             sources.Add(new SourceFile((string?)source?["name"] ?? "api.asl", (string?)source?["text"] ?? string.Empty));
         }
 
-        List<(string, string)>? natives = null;
-        if (top["natives"] is JsonArray list)
+        // Only a missing or explicit null native list means the host makes no
+        // declaration. A malformed policy must never silently lose restrictions.
+        static string Required(JsonNode? entry, string key, string path)
         {
-            natives = [];
-            foreach (JsonNode? native in list)
+            if (entry is not JsonObject obj || obj[key] is not JsonValue value ||
+                !value.TryGetValue<string>(out var text) || string.IsNullOrWhiteSpace(text) || text != text.Trim())
+                throw new FormatException($"the host API's {path}.{key} must be a nonempty string without surrounding whitespace");
+            return text;
+        }
+
+        List<(string, string)>? natives = null;
+        if (top["natives"] is { } declarations)
+        {
+            if (declarations is not JsonArray list) throw new FormatException("the host API's natives must be an array or null");
+            natives = new(list.Count);
+            for (int i = 0; i < list.Count; i++)
             {
-                if ((string?)native?["name"] is { } name) natives.Add((name, (string?)native?["signature"] ?? string.Empty));
+                string path = $"natives[{i}]";
+                natives.Add((Required(list[i], "name", path), Required(list[i], "signature", path)));
             }
         }
 
         var refused = new List<(string, string)>();
-        foreach (JsonNode? entry in top["refused"]?.AsArray() ?? [])
+        if (top.TryGetPropertyValue("refused", out var restrictions))
         {
-            if ((string?)entry?["name"] is { } name) refused.Add((name, (string?)entry?["why"] ?? "refused by the host"));
+            if (restrictions is not JsonArray entries) throw new FormatException("the host API's refused must be an array");
+            for (int i = 0; i < entries.Count; i++)
+            {
+                string name = Required(entries[i], "name", $"refused[{i}]");
+                string why = "refused by the host";
+                if (entries[i] is JsonObject entry && entry.TryGetPropertyValue("why", out var reason))
+                {
+                    if (reason is not JsonValue value || !value.TryGetValue<string>(out var message))
+                        throw new FormatException($"the host API's refused[{i}].why must be a string");
+                    why = message;
+                }
+                refused.Add((name, why));
+            }
         }
 
         return new ASLXHost { Name = (string?)top["name"] ?? "this host", Sources = sources, Natives = natives, Refused = refused };

@@ -99,20 +99,21 @@ public abstract partial class ASLScript
     public static ASLLinkedFile Link(byte[] image, ASLXHost? host = null)
     {
         ArgumentNullException.ThrowIfNull(image);
-        return new ASLLinkedFile(ASLX.Link(image, host));
+        return new ASLLinkedFile(image, host);
     }
 
     /// <summary>Loads a file linked by <see cref="Link"/>: its static initialisers run (on this thread). A linked file
     /// loads once.</summary>
     /// <param name="linked">The linked file.</param>
-    /// <param name="options">How to run it (its <see cref="ASLOptions.Host"/> is the one it was linked against).</param>
+    /// <param name="options">How to run it. Omit <see cref="ASLOptions.Host"/> to use the linked permissions,
+    /// or supply the same native signatures and refused names. A change requires linking again.</param>
     /// <returns>The script.</returns>
     /// <exception cref="ASLXException">It does not load.</exception>
     /// <exception cref="InvalidOperationException">It was loaded or disposed already.</exception>
     public static ASLScript Load(ASLLinkedFile linked, ASLOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(linked);
-        return Load(linked.Take(), options ?? new ASLOptions());
+        return Load(linked.Take(options?.Host), options ?? new ASLOptions());
     }
 
     private static ASLScript Load(ASLXLinked linked, ASLOptions options)

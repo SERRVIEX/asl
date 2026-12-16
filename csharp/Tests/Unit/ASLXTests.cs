@@ -260,6 +260,12 @@ public class ASLXTests
         var error = Assert.Throws<ASLXException>(() => ASLScript.Load(bytes, new ASLOptions { Host = host }));
         Assert.Contains("needs Game.Players.setGlow(int, int): void — not provided by this host", error.Problems);
 
+        var wrongName = new ASLXHost
+        {
+            Natives = [("Game.Players.health", "Game.Players.health(int): int"), ("Game.Other.setGlow", "Game.Players.setGlow(int, int): void")],
+        };
+        Assert.Contains("needs Game.Players.setGlow(int, int): void — not provided by this host", ASLX.Check(bytes, wrongName));
+
         var other = new ASLXHost
         {
             Natives = [("Game.Players.health", "Game.Players.health(int): int"), ("Game.Players.setGlow", "Game.Players.setGlow(int): void")],
@@ -565,6 +571,60 @@ public class ASLXTests
     }
 
     [Fact]
+    public void ACallMustUseTheCalleesResultClass()
+    {
+        byte[] bytes = Edited(Compiled(), file =>
+        {
+            var methods = file.Functions.Select(f => f.Symbol).ToHashSet();
+            ASLXInstruction call = file.Functions.SelectMany(f => f.Blocks).SelectMany(b => b)
+                .First(i => (Bytecode.Op)i.Op == Bytecode.Op.Call && methods.Contains(i.Symbol)
+                    && (i.Flags & ASLXInstruction.HasResult) != 0);
+            call.Type = new ASLXBytecodeType { Kind = call.Type.Kind == 7 ? (byte)3 : (byte)7, Aggregate = -1 };
+        });
+        Assert.Contains(ASLX.Check(bytes), p => p.Contains("wrong result class", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AMethodCannotHaveTwoBodies()
+    {
+        byte[] bytes = Edited(Compiled(), file =>
+        {
+            ASLXFunction[] methods = file.Functions.Where(f => f.Symbol >= 0).Take(2).ToArray();
+            methods[1].Symbol = methods[0].Symbol;
+        });
+        Assert.Contains(ASLX.Check(bytes), p => p.Contains("more than one body", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void RegisterTrackingHasABoundedWorkingSet()
+    {
+        // At 65,536 registers a block needs 8 KiB. The next block would exceed 64 MiB.
+        byte[] bytes = Edited(Compiled(), file =>
+        {
+            ASLXFunction function = file.Functions[0];
+            function.RegisterCount = ASLXFormat.MostRegisters;
+            ASLXInstruction[] block = [new() { Op = (byte)Bytecode.Op.Ret }];
+            function.Blocks = Enumerable.Repeat(block, 8193).ToArray();
+        });
+        Assert.Contains(ASLX.Check(bytes), p => p.Contains("verification budget", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void SlotReservationsAreBoundedBeforeAddition()
+    {
+        byte[] bytes = Edited(Compiled(), file =>
+        {
+            ASLXInstruction allocation = file.Functions.SelectMany(f => f.Blocks[0])
+                .First(i => (Bytecode.Op)i.Op == Bytecode.Op.Alloca);
+            allocation.Flags |= ASLXInstruction.HasExtras;
+            allocation.Extras |= ASLXInstruction.ExtraInteger;
+            allocation.Integer = long.MaxValue;
+            file.Functions[0].Blocks[0] = [allocation, allocation, new() { Op = (byte)Bytecode.Op.Ret }];
+        });
+        Assert.Contains(ASLX.Check(bytes), p => p.Contains("too many slots", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ACallWithTheWrongNumberOfValuesIsRefused()
     {
         byte[] bytes = Edited(Compiled(), file =>
@@ -633,32 +693,38 @@ public class ASLXTests
     [InlineData(4321, true)]
     [InlineData(77, false)]
     [InlineData(2024, false)]
-    public void FlippedBytesWithAFreshHashAreRefusedOrLoadNeverCrash(int seed, bool strip)
+    public void ChecksMutatedBytecodeWithoutExecution(int seed, bool strip)
     {
         byte[] bytes = Compiled(options: RichOptions(strip));
-        var random = new Random(seed);
+        // Use the Rust suite's xorshift sequence to exercise the same offsets and bits.
+        ulong state = unchecked((ulong)seed * 0x9E37_79B9_7F4A_7C15UL) | 1;
+        int Next(int below)
+        {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            return (int)(state % (ulong)below);
+        }
+
         var clock = Stopwatch.StartNew();
         int refused = 0;
         int rounds = int.TryParse(Environment.GetEnvironmentVariable("ASLX_FUZZ_ROUNDS"), out int asked) ? asked : 1500;
         for (int n = 0; n < rounds; n++)
         {
             byte[] damaged = (byte[])bytes.Clone();
-            int flips = 1 + random.Next(3);
+            int flips = 1 + Next(3);
             for (int f = 0; f < flips; f++)
             {
-                int at = 80 + random.Next(damaged.Length - 80);
-                damaged[at] = random.Next(4) == 0 ? (byte)random.Next(256) : (byte)(damaged[at] ^ (1 << random.Next(8)));
+                int at = 80 + Next(damaged.Length - 80);
+                damaged[at] = Next(4) == 0 ? (byte)Next(256) : (byte)(damaged[at] ^ (1 << Next(8)));
             }
 
-            // Refused, or loaded (a changed constant is still a program): its static initialisers then run inside the
-            // script's limits, and what they throw is a script's error
-            Exception? thrown = Loaded(Rehashed(damaged));
-            Assert.True(thrown is null or ASLXException or ASLException, $"flip {n}: {thrown?.GetType().Name}: {thrown}");
-            if (thrown is not null) refused++;
+            // A changed constant may still be valid. Check through linking without running initializers.
+            if (ASLX.Check(Rehashed(damaged)).Count != 0) refused++;
         }
 
         Assert.True(refused > rounds * 2 / 3, $"only {refused} of {rounds} damaged files were refused");
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(rounds / 5), $"{rounds} damaged files took {clock.Elapsed}");
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(Math.Max(1, rounds / 5)), $"{rounds} damaged files took {clock.Elapsed}");
     }
 
     [Fact]

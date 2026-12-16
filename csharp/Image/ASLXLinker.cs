@@ -527,10 +527,10 @@ internal sealed class ASLXLinker
 
         // A host native is one the program's declarations make (the host's API); the library's are the runtime's own
         if (_host?.Natives is not { } provided) return;
-        var signatures = new HashSet<string>(provided.Select(n => n.Signature), StringComparer.Ordinal);
+        var allowed = provided.ToHashSet();
         foreach ((int index, string name, string signature) in expected)
         {
-            if (index < _imports || signatures.Contains(signature)) continue;
+            if (index < _imports || allowed.Contains((name, signature))) continue;
             string[] offered = [.. provided.Where(n => n.Name == name).Select(n => n.Signature)];
             _problems.Add(offered.Length == 0
                 ? $"needs {signature} — not provided by {_host.Name}"

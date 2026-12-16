@@ -83,6 +83,9 @@ ASL.Tests.Unit.ASLXCompactMetadataTests.EveryDeferredRecordMatchesTheCompleteVer
 ASL.Tests.Unit.ASLXCompactMetadataTests.CallerMutationCannotChangeARecordAfterVerification
 ASL.Tests.Unit.ASLXCompactMetadataTests.InvalidUnrequestedRecordsAreRejectedDuringVerification(corruptTypeReference: False)
 ASL.Tests.Unit.ASLXCompactMetadataTests.InvalidUnrequestedRecordsAreRejectedDuringVerification(corruptTypeReference: True)
+ASL.Tests.Unit.ASLXContainerTests.DirectoryMutationsAreRefused
+ASL.Tests.Unit.ASLXContainerTests.HeaderAndDirectoryMustAgree
+ASL.Tests.Unit.ASLXContainerTests.StringCountMustUseCanonicalEncoding
 ASL.Tests.Unit.ASLXTests.ACompiledFileRunsAsTheSourceDoes
 ASL.Tests.Unit.ASLXTests.TheHeaderSaysWhatTheFileIs
 ASL.Tests.Unit.ASLXTests.ReadingAndWritingAgainGivesTheSameBytes
@@ -144,15 +147,19 @@ ASL.Tests.Unit.ASLXTests.AnArithmeticResultTypedAsAReferenceIsRefused
 ASL.Tests.Unit.ASLXTests.ALogicalShiftAcceptsANumericParameterButRefusesAReferenceCount
 ASL.Tests.Unit.ASLXTests.ANumberStoredIntoAReferenceLocalIsRefused
 ASL.Tests.Unit.ASLXTests.ReadingThroughAParameterNotTakenByAddressIsRefused
+ASL.Tests.Unit.ASLXTests.ACallMustUseTheCalleesResultClass
+ASL.Tests.Unit.ASLXTests.AMethodCannotHaveTwoBodies
+ASL.Tests.Unit.ASLXTests.RegisterTrackingHasABoundedWorkingSet
+ASL.Tests.Unit.ASLXTests.SlotReservationsAreBoundedBeforeAddition
 ASL.Tests.Unit.ASLXTests.ACallWithTheWrongNumberOfValuesIsRefused
 ASL.Tests.Unit.ASLXTests.ABlockWithoutAnEndIsRefused
 ASL.Tests.Unit.ASLXTests.AnUnknownOpcodeIsRefused
 ASL.Tests.Unit.ASLXTests.ATypeThatContainsItselfIsRefused
 ASL.Tests.Unit.ASLXTests.ABudgetThatDoesNotMatchIsRefused
 ASL.Tests.Unit.ASLXTests.EveryFlippedByteIsRefused
-ASL.Tests.Unit.ASLXTests.FlippedBytesWithAFreshHashAreRefusedOrLoadNeverCrash(seed: 4321, strip: True)
-ASL.Tests.Unit.ASLXTests.FlippedBytesWithAFreshHashAreRefusedOrLoadNeverCrash(seed: 77, strip: False)
-ASL.Tests.Unit.ASLXTests.FlippedBytesWithAFreshHashAreRefusedOrLoadNeverCrash(seed: 2024, strip: False)
+ASL.Tests.Unit.ASLXTests.ChecksMutatedBytecodeWithoutExecution(seed: 4321, strip: True)
+ASL.Tests.Unit.ASLXTests.ChecksMutatedBytecodeWithoutExecution(seed: 77, strip: False)
+ASL.Tests.Unit.ASLXTests.ChecksMutatedBytecodeWithoutExecution(seed: 2024, strip: False)
 ASL.Tests.Unit.ASLXTests.EveryTruncationIsRefused
 ASL.Tests.Unit.ASLXTests.OversizedCountsAreRefusedWithoutAllocating
 ASL.Tests.Unit.ASLXTests.AFileThatIsNotOneIsRefused
@@ -999,6 +1006,8 @@ ASL.Tests.Unit.GeneratorTests.EveryBlockEndsInExactlyOneTerminator
 ASL.Tests.Unit.GeneratorTests.NoInstructionReadsARegisterNothingDefined
 ASL.Tests.Unit.HostBindingTests.RebindingAnActiveSiteAffectsItsNextCall
 ASL.Tests.Unit.HostBindingTests.HostArgumentsRemainIndependent
+ASL.Tests.Unit.HostBindingTests.LoadingALinkedFileChecksHostPermissions
+ASL.Tests.Unit.HostBindingTests.HostPoliciesRejectMalformedListsAndEntries
 ASL.Tests.Unit.HostingTests.EveryKindOfResultComesBackAsItsHostType
 ASL.Tests.Unit.HostingTests.CallOfTGivesTheDefaultWhenTheResultIsNotOne
 ASL.Tests.Unit.HostingTests.ArgumentsAreCheckedAgainstWhatTheScriptDeclares

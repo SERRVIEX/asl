@@ -1,5 +1,6 @@
 namespace ASL.Tests.Unit;
 
+using ASL.Image;
 using ASL.Runtime;
 
 public class HostBindingTests
@@ -14,6 +15,25 @@ public class HostBindingTests
 
         function sample(n: int): int { return Bridge.read(n); }
         function batch(): int { return Bridge.sum(1, 2, 3, 4, 5) + Bridge.tick(); }
+        """;
+
+    private const string MalformedPolicies = """
+        "natives":{}
+        "natives":false
+        "natives":[null]
+        "natives":[{}]
+        "natives":[{"name":"Bridge.read"}]
+        "natives":[{"name":"Bridge.read","signature":1}]
+        "natives":[{"name":"Bridge.read","signature":" "}]
+        "natives":[{"name":"","signature":"Bridge.read(int): int"}]
+        "refused":null
+        "refused":"Bridge"
+        "refused":[false]
+        "refused":[{"name":"Bridge"},{}]
+        "refused":[{"name":" "}]
+        "refused":[{"name":"Bridge "}]
+        "refused":[{"name":42}]
+        "refused":[{"name":"Bridge","why":false}]
         """;
 
     [Fact]
@@ -47,5 +67,59 @@ public class HostBindingTests
         Assert.Equal(2, script.Call<int>("sample", 2));
         Assert.Equal(1, retained[0][0].Bits);
         Assert.Equal(16, script.Call<int>("batch"));
+    }
+
+    [Fact]
+    public void LoadingALinkedFileChecksHostPermissions()
+    {
+        byte[] image = ASLX.Compile(Source).Bytes;
+        var none = new ASLXHost { Natives = [] };
+        using ASLLinkedFile unrestricted = ASLScript.Link(image);
+        Assert.Throws<ASLXException>(() => ASLScript.Load(unrestricted, new ASLOptions { Host = none }));
+        Assert.False(unrestricted.Ready);
+
+        var natives = new List<(string, string)>
+        {
+            ("Bridge.read", "Bridge.read(int): int"),
+            ("Bridge.tick", "Bridge.tick(): int"),
+            ("Bridge.sum", "Bridge.sum(int, int, int, int, int): int"),
+        };
+        var refused = new List<(string, string)> { ("Files", "no files") };
+        var host = new ASLXHost { Natives = natives, Refused = refused };
+        var options = new ASLOptions { Host = host };
+        using ASLLinkedFile changed = ASLScript.Link(image, host);
+        using ASLLinkedFile equivalent = ASLScript.Link(image, host);
+        using ASLLinkedFile inherited = ASLScript.Link(image, host);
+
+        // Editing the original host after linking must not change what was checked.
+        refused.Add(("Bridge.read", "disabled"));
+        Assert.Throws<ASLXException>(() => ASLScript.Load(changed, options));
+        refused.RemoveAt(1);
+        refused[0] = ("Files", "unavailable");
+        natives.Reverse();
+        using ASLScript explicitHost = ASLScript.Load(equivalent, options);
+        using ASLScript linkedHost = ASLScript.Load(inherited);
+        foreach (ASLScript script in new[] { explicitHost, linkedHost })
+        {
+            script.Bind("Bridge.read", (_, args) => Value.Int(args[0].Bits + 1));
+            Assert.Equal(8, script.Call<int>("sample", 7));
+        }
+    }
+
+    [Fact]
+    public void HostPoliciesRejectMalformedListsAndEntries()
+    {
+        foreach (string policy in MalformedPolicies.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            string json = "{\"format\":\"asl-host-api/1\"," + policy + "}";
+            var error = Assert.Throws<FormatException>(() => ASLXHost.FromJSON(json));
+            Assert.Contains(policy.Split('"')[1], error.Message);
+        }
+
+        Assert.Null(ASLXHost.FromJSON("""{"format":"asl-host-api/1"}""").Natives);
+        Assert.Null(ASLXHost.FromJSON(new ASLXHost().ToJSON()).Natives);
+        var host = ASLXHost.FromJSON("""{"format":"asl-host-api/1","natives":[],"refused":[{"name":"Bridge"}]}""");
+        Assert.Empty(host.Natives!);
+        Assert.Equal("refused by the host", host.Why("Bridge.read"));
     }
 }

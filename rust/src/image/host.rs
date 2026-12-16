@@ -103,14 +103,37 @@ impl ASLXHost {
             )));
         }
 
-        let natives = top.get("natives").and_then(Value::as_array).map(|list| {
-            list.iter().filter_map(|native| Some((text(Some(native), "name")?, text(Some(native), "signature").unwrap_or_default()))).collect()
-        });
+        // Only a missing or explicit null native list means the host makes no
+        // declaration. A malformed policy must never silently lose restrictions.
+        let required = |entry: &Value, key: &str, collection: &str, index: usize| {
+            entry.get(key).and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && *s == s.trim())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("the host API's {collection}[{index}].{key} must be a nonempty string without surrounding whitespace"))
+        };
+
+        let natives = match top.get("natives") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(list)) => {
+                let mut natives = Vec::with_capacity(list.len());
+                for (i, entry) in list.iter().enumerate() {
+                    natives.push((required(entry, "name", "natives", i)?, required(entry, "signature", "natives", i)?));
+                }
+                Some(natives)
+            }
+            _ => return Err("the host API's natives must be an array or null".to_string()),
+        };
 
         let mut refused = Vec::new();
-        for entry in top.get("refused").and_then(Value::as_array).into_iter().flatten() {
-            if let Some(name) = text(Some(entry), "name") {
-                refused.push((name, text(Some(entry), "why").unwrap_or_else(|| "refused by the host".to_string())));
+        if let Some(restrictions) = top.get("refused") {
+            let entries = restrictions.as_array().ok_or("the host API's refused must be an array")?;
+            for (i, entry) in entries.iter().enumerate() {
+                let name = required(entry, "name", "refused", i)?;
+                let why = match entry.get("why") {
+                    None => "refused by the host",
+                    Some(value) => value.as_str().ok_or_else(|| format!("the host API's refused[{i}].why must be a string"))?,
+                };
+                refused.push((name, why.to_owned()));
             }
         }
 

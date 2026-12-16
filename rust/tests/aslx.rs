@@ -359,6 +359,13 @@ fn a_native_the_host_does_not_provide_is_named_with_its_signature_body() {
     assert!(problems(&bytes, Some(hosted(host)))
         .contains(&"needs Game.Players.setGlow(int, int): void — not provided by this host".to_string()));
 
+    let wrong_name = ASLXHost {
+        natives: natives(&[("Game.Players.health", "Game.Players.health(int): int"), ("Game.Other.setGlow", "Game.Players.setGlow(int, int): void")]),
+        ..Default::default()
+    };
+    assert!(ASLX::check(&bytes, Some(&wrong_name))
+        .contains(&"needs Game.Players.setGlow(int, int): void — not provided by this host".to_string()));
+
     let other = ASLXHost {
         natives: natives(&[("Game.Players.health", "Game.Players.health(int): int"), ("Game.Players.setGlow", "Game.Players.setGlow(int): void")]),
         ..Default::default()
@@ -692,13 +699,13 @@ fn every_flipped_byte_is_refused_body() {
     }
 }
 
-fn flipped_bytes_with_a_fresh_hash_are_refused_or_load_never_crash_row(seed: u64, strip: bool) {
+fn checks_mutated_bytecode_without_execution_row(seed: u64, strip: bool) {
     let bytes = compile(RICH, &rich_options(strip));
     let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let clock = Instant::now();
     let rounds: usize = std::env::var("ASLX_FUZZ_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(1500);
     let mut refused = 0;
-    for n in 0..rounds {
+    for _ in 0..rounds {
         let mut damaged = bytes.clone();
         let flips = 1 + random.next(3);
         for _ in 0..flips {
@@ -706,24 +713,21 @@ fn flipped_bytes_with_a_fresh_hash_are_refused_or_load_never_crash_row(seed: u64
             damaged[at] = if random.next(4) == 0 { random.next(256) as u8 } else { damaged[at] ^ (1 << random.next(8)) };
         }
 
-        // Refused, or loaded (a changed constant is still a program): its static initialisers then run inside the
-        // script's limits, and what they throw is a script's error
-        match fared(rehashed(damaged)) {
-            Fared::Loaded => {}
-            Fared::Refused(_) | Fared::Threw(_) => refused += 1,
-            Fared::Else(what) => panic!("flip {}: {}", n, what),
+        // A changed constant may still be valid. Check through linking without running initializers.
+        if !ASLX::check(&rehashed(damaged), None).is_empty() {
+            refused += 1;
         }
     }
 
     assert!(refused > rounds * 2 / 3, "only {} of {} damaged files were refused", refused, rounds);
-    assert!(clock.elapsed() < Duration::from_secs((rounds / 5) as u64), "{} damaged files took {:?}", rounds, clock.elapsed());
+    assert!(clock.elapsed() < Duration::from_secs((rounds / 5).max(1) as u64), "{} damaged files took {:?}", rounds, clock.elapsed());
 }
 
 #[test]
-fn flipped_bytes_with_a_fresh_hash_are_refused_or_load_never_crash() {
+fn checks_mutated_bytecode_without_execution() {
     let cases = vec![("4321 stripped".to_string(), (4321u64, true)), ("77".to_string(), (77, false)), ("2024".to_string(), (2024, false))];
-    run_table(&format!("{ASLX_TESTS}FlippedBytesWithAFreshHashAreRefusedOrLoadNeverCrash"), cases, |_, &(seed, strip)| {
-        flipped_bytes_with_a_fresh_hash_are_refused_or_load_never_crash_row(seed, strip);
+    run_table(&format!("{ASLX_TESTS}ChecksMutatedBytecodeWithoutExecution"), cases, |_, &(seed, strip)| {
+        checks_mutated_bytecode_without_execution_row(seed, strip);
         Ok(())
     });
 }
@@ -1293,6 +1297,64 @@ fn a_number_stored_into_a_reference_local_is_refused() {
 fn reading_through_a_parameter_not_taken_by_address_is_refused() {
     fact("ASL.Tests.Unit.ASLXTests.ReadingThroughAParameterNotTakenByAddressIsRefused", || {
         reading_through_a_parameter_not_taken_by_address_is_refused_body();
+        Ok(())
+    });
+}
+
+#[test]
+fn a_call_must_use_the_callees_result_class() {
+    fact("ASL.Tests.Unit.ASLXTests.ACallMustUseTheCalleesResultClass", || {
+        let bytes = edited(&compiled(), |file| {
+            let methods: std::collections::HashSet<_> = file.functions.iter().map(|f| f.symbol).collect();
+            let call = instructions(file).find(|i| {
+                i.op == Op::Call as u8 && methods.contains(&i.symbol) && i.flags & ASLXInstruction::HAS_RESULT != 0
+            }).unwrap();
+            call.r#type = ASLXBytecodeType { kind: if call.r#type.kind == 7 { 3 } else { 7 }, aggregate: -1 };
+        });
+        assert!(ASLX::check(&bytes, None).iter().any(|p| p.contains("wrong result class")));
+        Ok(())
+    });
+}
+
+#[test]
+fn a_method_cannot_have_two_bodies() {
+    fact("ASL.Tests.Unit.ASLXTests.AMethodCannotHaveTwoBodies", || {
+        let bytes = edited(&compiled(), |file| {
+            let mut methods = file.functions.iter_mut().filter(|f| f.symbol >= 0);
+            let first = methods.next().unwrap().symbol;
+            methods.next().unwrap().symbol = first;
+        });
+        assert!(ASLX::check(&bytes, None).iter().any(|p| p.contains("more than one body")));
+        Ok(())
+    });
+}
+
+#[test]
+fn register_tracking_has_a_bounded_working_set() {
+    fact("ASL.Tests.Unit.ASLXTests.RegisterTrackingHasABoundedWorkingSet", || {
+        // At 65,536 registers a block needs 8 KiB. The next block would exceed 64 MiB.
+        let bytes = edited(&compiled(), |file| {
+            let function = &mut file.functions[0];
+            function.register_count = ASLXFormat::MOST_REGISTERS;
+            let block = vec![ASLXInstruction { op: Op::Ret as u8, ..Default::default() }];
+            function.blocks = vec![block; 8193];
+        });
+        assert!(ASLX::check(&bytes, None).iter().any(|p| p.contains("verification budget")));
+        Ok(())
+    });
+}
+
+#[test]
+fn slot_reservations_are_bounded_before_addition() {
+    fact("ASL.Tests.Unit.ASLXTests.SlotReservationsAreBoundedBeforeAddition", || {
+        let bytes = edited(&compiled(), |file| {
+            let mut allocation = file.functions.iter().flat_map(|f| &f.blocks[0]).find(|i| i.op == Op::Alloca as u8).unwrap().clone();
+            allocation.flags |= ASLXInstruction::HAS_EXTRAS;
+            allocation.extras |= ASLXInstruction::EXTRA_INTEGER;
+            allocation.integer = i64::MAX;
+            file.functions[0].blocks[0] = vec![allocation.clone(), allocation, ASLXInstruction { op: Op::Ret as u8, ..Default::default() }];
+        });
+        assert!(ASLX::check(&bytes, None).iter().any(|p| p.contains("too many slots")));
         Ok(())
     });
 }
