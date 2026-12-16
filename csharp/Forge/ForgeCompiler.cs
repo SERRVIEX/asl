@@ -279,10 +279,12 @@ public static unsafe class ForgeCompiler
                 }
             }
 
+            bool hasTicks = false;
             // A jump to a test runs the test itself: one dispatch fewer at the bottom of every loop
             for (int i = 0; i < _code.Count; i++)
             {
                 Pending p = _code[i];
+                if (p.Name == "&ForgeOps.Tick") hasTicks = true;
                 if (p.Name == "&ForgeOps.Jump" && p.Taken is not null && _blockStart[p.Taken] < _code.Count)
                 {
                     // Only an instruction that never falls through to the next one can be copied away
@@ -296,24 +298,7 @@ public static unsafe class ForgeCompiler
                 }
             }
 
-            // A tick right before a branch goes into the branch: a loop's back edge counts its time with
-            // no instruction of its own. The branch after it is left where it was, reached by nothing.
-            for (int i = 0; i + 1 < _code.Count; i++)
-            {
-                if (_code[i].Name != "&ForgeOps.Tick")
-                {
-                    continue;
-                }
-
-                Pending branch = _code[i + 1];
-                nint ticking = ForgeTicking.Of((nint)branch.Instruction.Handler);
-                if (ticking != 0 && branch.Site == null && branch.Cases is null)
-                {
-                    branch.Instruction.Handler = (delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)ticking;
-                    branch.Name = "tick " + branch.Name;
-                    _code[i] = branch;
-                }
-            }
+            if (hasTicks) FuseTicks();
 
             var native = (ForgeInstruction*)module.Allocate(Math.Max(_code.Count, 1) * sizeof(ForgeInstruction));
             for (int i = 0; i < _code.Count; i++)
@@ -460,17 +445,57 @@ public static unsafe class ForgeCompiler
             return true;
         }
 
+        // Fuse only within a block. No target can enter between the tick and its branch.
+        // Compact in emission order while targets are still symbolic, before patching pointers.
+        private void FuseTicks()
+        {
+            int read = 0, write = 0;
+            for (int b = 0; b < function.Blocks.Count; b++)
+            {
+                int end = b + 1 < function.Blocks.Count ? _blockStart[function.Blocks[b + 1]] : _code.Count;
+                if (read != write) _blockStart[function.Blocks[b]] = write;
+                while (read < end)
+                {
+                    Pending current = _code[read];
+                    if (current.Name == "&ForgeOps.Tick" && read + 1 < end)
+                    {
+                        Pending branch = _code[read + 1];
+                        nint ticking = ForgeTicking.Of((nint)branch.Instruction.Handler);
+                        if (ticking != 0 && branch.Site == null && branch.Cases is null)
+                        {
+                            branch.Instruction.Handler = (delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)ticking;
+                            branch.Name = "tick " + branch.Name;
+                            current = branch;
+                            read++;
+                        }
+                    }
+
+                    if (write != read) _code[write] = current;
+                    write++;
+                    read++;
+                }
+            }
+            _code.RemoveRange(write, _code.Count - write);
+        }
+
+        // The distance between sorted long keys can exceed long.MaxValue. Only narrow
+        // after proving the dense table fits. Zero selects the sparse representation.
+        private static int DenseSwitchRange(long[] cases)
+        {
+            Int128 distance = (Int128)cases[^1] - cases[0];
+            return distance < Math.Clamp(cases.Length * 3L, 16, 4096) ? (int)distance + 1 : 0;
+        }
+
         // A switch's table, dense (a target per value from the lowest case) when the cases are close
         // together, else the cases sorted with their targets — as SwitchDense and SwitchSparse read them
         private long* SwitchTable(ForgeInstruction* native, long[] cases, BytecodeBlock[] targets, ForgeInstruction* otherwise)
         {
             long lowest = cases[0];
-            long range = cases[^1] - lowest + 1;
-            bool dense = range - 1 < Math.Max(16, cases.Length * 3L) && range - 1 < 4096;
+            int range = DenseSwitchRange(cases);
             long* table;
-            if (dense)
+            if (range != 0)
             {
-                table = (long*)module.Allocate((int)((2 + range) * sizeof(long)));
+                table = (long*)module.Allocate((2 + range) * sizeof(long));
                 table[0] = lowest;
                 table[1] = range;
                 for (long v = 0; v < range; v++)
@@ -1530,12 +1555,10 @@ public static unsafe class ForgeCompiler
                             return true;
                         }
 
-                        long lowest = first.Keys.Min();
-                        long highest = first.Keys.Max();
-                        bool dense = highest - lowest < Math.Max(16, first.Count * 3L) && highest - lowest < 4096;
+                        long[] cases = [.. first.Keys.Order()];
+                        bool dense = DenseSwitchRange(cases) != 0;
                         Emit(dense ? &ForgeOps.SwitchDense : &ForgeOps.SwitchSparse, 0, a0, 0, null, otherwise);
                         Pending made = _code[^1];
-                        long[] cases = [.. first.Keys.Order()];
                         made.Cases = cases;
                         made.CaseTargets = [.. cases.Select(c => first[c])];
                         _code[^1] = made;
@@ -1817,6 +1840,16 @@ public static unsafe class ForgeCompiler
                 ? _slotReads.GetValueOrDefault(writer.Result)
                 : _registerReads.GetValueOrDefault(writer.Result);
 
+        // A read bypassed on one edge may still run after real work on the other
+        // edge. Only discard a register when its defining block owns every read.
+        private bool ReadOutsideBlock(int register, BytecodeBlock owner)
+        {
+            if (_readSites.TryGetValue((OperandKind.Register, register), out var sites))
+                foreach (var (block, _) in sites)
+                    if (block != owner) return true;
+            return false;
+        }
+
         // A compare whose result only decides a branch, lowered as one compare-and-branch. Answers how
         // many bytecode instructions it took (0: none, lowered one at a time).
         //
@@ -1839,6 +1872,7 @@ public static unsafe class ForgeCompiler
             {
                 return 0;
             }
+            if (!ip.ResultIsSlot && ReadOutsideBlock(ip.Result, _current!)) return 0;
 
             int a0 = Word(ip.Args[0]);
             int a1 = Word(ip.Args[1]);
@@ -1984,6 +2018,7 @@ public static unsafe class ForgeCompiler
                         && ip.Args[0].Kind == OperandKind.Register && _slotOfRegister.TryGetValue(ip.Args[0].Index, out int from)
                         && learned.TryGetValue((OperandKind.Slot, from), out bool loaded))
                     {
+                        if (ReadOutsideBlock(ip.Result, block)) return null;
                         learned[(OperandKind.Register, ip.Result)] = loaded;
                         writes.Add((OperandKind.Register, ip.Result));
                         reads.Add((block, k));

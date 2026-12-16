@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock};
 use super::asl_domains::ASLDomains;
 use crate::forge::forge_gate::ForgeGate;
 use crate::forge::forge_limits::ForgeLimits;
+use crate::forge::forge_runtime::ForgeStack;
 use crate::forge::sweeper::Sweeper;
 
 static APPROVED_DOMAINS: OnceLock<Arc<ASLDomains>> = OnceLock::new();
@@ -61,10 +62,10 @@ impl ASLRuntime {
         ForgeLimits::excuse(spent);
     }
 
-    /// Collects now, with no script running: what [`live`](ASLRuntime::live) then says is what is held.
+    /// Collects now, preserving suspended script frames when called from a host callback.
     pub fn collect() {
         let _gate = ForgeGate::enter();
-        // SAFETY: the gate is held and no script frame is live (a null frame: nothing on the stack to walk)
-        unsafe { Sweeper::collect(std::ptr::null_mut()) };
+        // SAFETY: the gate is held and the current host callback records its suspended caller.
+        unsafe { Sweeper::collect_shapes(ForgeStack::calling()) };
     }
 }

@@ -1,6 +1,7 @@
 // The statics live behind raw pointers, as the C#'s static fields; read and written in place
 #![allow(dangerous_implicit_autorefs)]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -10,6 +11,7 @@ use crate::forge::forge_instruction::ForgeInstruction;
 use crate::forge::forge_limits::ForgeLimits;
 use crate::forge::forge_runtime::{ForgeCallee, ForgeGlobal, ForgeStack};
 use crate::forge::forge_values::ForgeValues;
+use crate::runtime::host_functions::HostBinding;
 use crate::runtime::runtime_rules::RuntimeRules;
 use crate::runtime::script_context::ScriptContext;
 use crate::runtime::value::Value;
@@ -17,9 +19,8 @@ use crate::semantics::r#type::ASLType;
 
 /// Calls from Forge into functions a host binds: files, the network, its own natives.
 ///
-/// Looked up when called, as the interpreter looks them up, in the host functions of the context the
-/// module runs in ([`ForgeModule::context`](crate::forge::forge_module::ForgeModule::context)), so the same code runs under hosts that offer
-/// different things. Nothing bound is a `NotImplementedException`, "'name' has no body".
+/// Each site resolves its binding in the current module context. Changing the host or adding an
+/// overload invalidates the cached slot. A missing binding raises `NotImplementedException`.
 ///
 /// The arguments become the runtime's values ([`ForgeValues`]) and the result comes back the
 /// same way; what the host throws is what the script catches. While the host runs, the calling frame
@@ -61,7 +62,7 @@ impl ForgeHostCalls {
 
     /// A call site: the function's name, where its arguments are and what they are; its number.
     pub fn site(module: i32, name: &str, words: Vec<i32>, kinds: Vec<i32>, result: i32, r#type: ASLType) -> i32 {
-        let made = Rc::new(HostSite { module, name: name.to_string(), words, kinds, result, r#type });
+        let made = Rc::new(HostSite { module, name: name.to_string(), words, kinds, result, r#type, binding: RefCell::new(None) });
         let s = STATICS.get();
         unsafe {
             if let Some(free) = (*s).free_sites.pop() {
@@ -98,12 +99,20 @@ impl ForgeHostCalls {
         let s = STATICS.get();
         let site = (*s).sites[(*ip).d as usize].clone().expect("a host call site");
         let context = (*s).contexts.get(&site.module).cloned();
-        let function = context.as_ref().and_then(|c| c.host().find_arity(&site.name, site.words.len() as i32));
+        let function = context.as_ref().and_then(|c| c.host().resolve(&site.name, site.words.len() as i32, &mut site.binding.borrow_mut()));
         let (Some(context), Some(function)) = (context, function) else {
             return ForgeExceptions::raise(ip, f, "System.NotImplementedException", &format!("'{}' has no body", site.name));
         };
 
-        let mut arguments = vec![Value::null(); site.words.len()];
+        // A host only borrows its arguments. Each reentrant call gets independent storage.
+        let mut inline: [Value; 4] = std::array::from_fn(|_| Value::null());
+        let mut rest;
+        let arguments = if site.words.len() <= inline.len() {
+            &mut inline[..site.words.len()]
+        } else {
+            rest = vec![Value::null(); site.words.len()];
+            rest.as_mut_slice()
+        };
         for i in 0..arguments.len() {
             let word = *f.add(site.words[i] as usize);
             if site.kinds[i] != Self::KIND_REFERENCE {
@@ -124,7 +133,7 @@ impl ForgeHostCalls {
 
         let outer = ForgeStack::calling();
         ForgeStack::set_calling(f);
-        let produced = function(&*context, &arguments);
+        let produced = function(&*context, arguments);
         ForgeStack::set_calling(outer);
         ForgeLimits::returned(f);
         let produced = match produced {
@@ -174,4 +183,5 @@ struct HostSite {
     kinds: Vec<i32>,
     result: i32,
     r#type: ASLType,
+    binding: RefCell<Option<HostBinding>>,
 }

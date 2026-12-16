@@ -26,7 +26,63 @@ internal static unsafe class ForgeJSONObjects
 
     // Types for what parsing makes: their own, as no compilation is at hand when it runs
     private static readonly TypeSystem Types = new();
-    private static readonly Dictionary<string, TypeSymbol> Shapes = new(StringComparer.Ordinal);
+    private static readonly Dictionary<List<(string Name, ASLType Type)>, TypeSymbol> Shapes = new(new ForgeJSONPlans.SameKeys());
+
+    // A layout holds host metadata even when the corresponding ASL object was tiny. Collect
+    // between documents, never while the decoder holds partly constructed types outside the heap.
+    private const int ShapeBudget = 1024;
+    private static int _nextShapeCollection = ShapeBudget;
+
+    internal static void CollectShapesIfNeeded(ulong* frame)
+    {
+        if (Shapes.Count >= _nextShapeCollection) Sweeper.Collect(frame, collectShapes: true);
+    }
+
+    internal static ShapeSweep? BeginShapeSweep() => Shapes.Count == 0 ? null : new ShapeSweep();
+
+    /// <summary>Traces generated layouts alongside live objects and arrays, including host roots.</summary>
+    internal sealed class ShapeSweep
+    {
+        private readonly HashSet<TypeSymbol> _dead = [.. Shapes.Values];
+        private readonly Stack<TypeSymbol> _pending = [];
+
+        public void Mark(TypeSymbol? type)
+        {
+            if (type is { IsShape: true } && _dead.Remove(type)) _pending.Push(type);
+        }
+
+        public void Mark(ASLType? type)
+        {
+            while (type is ArrayType array) type = array.Element;
+            if (type is AggregateType aggregate) Mark(aggregate.Definition);
+        }
+
+        public void Finish()
+        {
+            // A field may now be null and an array empty. Their declared element layouts
+            // still matter when the script writes another value or serializes the object.
+            while (_pending.TryPop(out TypeSymbol? type))
+                foreach (Symbol member in type.Members)
+                    if (member is FieldSymbol field) Mark(field.Type);
+
+            if (_dead.Count > 0)
+            {
+                var owned = new Owned(_dead);
+                foreach (var pair in Shapes)
+                    if (_dead.Contains(pair.Value)) Shapes.Remove(pair.Key);
+
+                // Invalidate all type-dependent lookups before a later allocation reuses an ID.
+                ForgeJSONPlans.ForgetShapes();
+                ForgeDynamic.Forget(owned);
+                RuntimeLayout.Forget(owned);
+                Types.Forget(owned);
+                ForgeTypes.Forget(owned);
+            }
+
+            // Large live documents should not force a full collection on every subsequent parse.
+            _nextShapeCollection = Math.Max(ShapeBudget, Shapes.Count * 2);
+        }
+    }
 
     // ---- JSON.parse ---------------------------------------------------------------------------
 
@@ -39,10 +95,12 @@ internal static unsafe class ForgeJSONObjects
             return ForgeExceptions.Raise(ip, f, "System.FormatException", "\"null\" is not valid JSON");
         }
 
+        CollectShapesIfNeeded(f);
         Node node;
         try
         {
-            string source = ForgeStrings.Span(text).ToString();
+            // Parsing creates host nodes only. The input stays in its frame until Make allocates.
+            ReadOnlySpan<char> source = ForgeStrings.Span(text);
             int at = 0;
             node = Read(source, ref at, 0);
             SkipSpace(source, ref at);
@@ -68,7 +126,7 @@ internal static unsafe class ForgeJSONObjects
         var value = (ulong*)f[ip->B];
         var keys = (ulong*)f[ip->C];
         var space = (ulong*)f[ip->D];
-        var writer = new Writer { Indent = IndentOf(space) };
+        var writer = Writer.Take(IndentOf(space));
         if (keys != null && Sweeper.KindOf(*keys) == Sweeper.KindArray && ForgeDynamic.ItemKind(keys) == BytecodeTypeKind.Ptr)
         {
             writer.Keys = [];
@@ -86,7 +144,21 @@ internal static unsafe class ForgeJSONObjects
         }
 
         // Nothing JSON can say (a function): no text
-        f[ip->A] = said ? (ulong)ForgeStrings.Make(f, writer.Text.ToString()) : 0UL;
+        if (said)
+        {
+            // Copy the chunks straight into the VM's final string, avoiding a flattened host copy.
+            int length = writer.Text.Length;
+            ulong* result = ForgeStrings.Reserve(f, length);
+            writer.Text.CopyTo(0, new Span<char>(result + 2, length), length);
+            ForgeStrings.Finish(result);
+            f[ip->A] = (ulong)result;
+        }
+        else
+        {
+            f[ip->A] = 0;
+        }
+
+        writer.Recycle();
         return ip + 1;
     }
 
@@ -210,7 +282,10 @@ internal static unsafe class ForgeJSONObjects
     // The object type with these fields, one for each set of fields (in any order)
     internal static TypeSymbol ShapeOf(List<(string Name, ASLType Type)> fields)
     {
-        string key = string.Join(",", fields.OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => p.Name + ":" + p.Type));
+        // Keep names and types separate. A legal key like "a:int,b" must not alias two fields.
+        var key = new List<(string Name, ASLType Type)>(fields.Count);
+        foreach ((string field, ASLType type) in fields) key.Add((field, ForgeArrays.Canonical(type)));
+        key.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
         if (Shapes.TryGetValue(key, out TypeSymbol? shape))
         {
             return shape;
@@ -227,7 +302,7 @@ internal static unsafe class ForgeJSONObjects
         return shape;
     }
 
-    private static Node Read(string text, ref int at, int depth)
+    private static Node Read(ReadOnlySpan<char> text, ref int at, int depth, Fields? previous = null)
     {
         if (depth > Deepest)
         {
@@ -245,28 +320,28 @@ internal static unsafe class ForgeJSONObjects
             case '{':
                 {
                     at++;
-                    var fields = new List<(string, Node)>();
+                    var fields = new Fields([]);
                     SkipSpace(text, ref at);
                     if (at < text.Length && text[at] == '}')
                     {
                         at++;
-                        return new Fields(fields);
+                        return fields;
                     }
 
                     while (true)
                     {
                         SkipSpace(text, ref at);
                         if (at >= text.Length || text[at] != '"') throw Unexpected(text, at);
-                        string key = ReadText(text, ref at);
+                        // Consecutive records often have the same keys in the same order.
+                        int index = fields.Values.Count;
+                        string? hint = previous is not null && index < previous.Values.Count ? previous.Values[index].Key : null;
+                        string key = ReadText(text, ref at, hint);
                         SkipSpace(text, ref at);
                         if (at >= text.Length || text[at] != ':') throw Unexpected(text, at);
                         at++;
                         Node value = Read(text, ref at, depth + 1);
 
-                        // A key given twice: the last one
-                        int given = fields.FindIndex(p => p.Item1 == key);
-                        if (given >= 0) fields[given] = (key, value);
-                        else fields.Add((key, value));
+                        fields.Put(key, value);
 
                         SkipSpace(text, ref at);
                         if (at < text.Length && text[at] == ',')
@@ -278,7 +353,7 @@ internal static unsafe class ForgeJSONObjects
                         if (at < text.Length && text[at] == '}')
                         {
                             at++;
-                            return new Fields(fields);
+                            return fields;
                         }
 
                         throw Unexpected(text, at);
@@ -298,7 +373,7 @@ internal static unsafe class ForgeJSONObjects
 
                     while (true)
                     {
-                        items.Add(Read(text, ref at, depth + 1));
+                        items.Add(Read(text, ref at, depth + 1, items.Count == 0 ? null : items[^1] as Fields));
                         SkipSpace(text, ref at);
                         if (at < text.Length && text[at] == ',')
                         {
@@ -318,13 +393,13 @@ internal static unsafe class ForgeJSONObjects
 
             case '"':
                 return new Text(ReadText(text, ref at));
-            case 't' when string.CompareOrdinal(text, at, "true", 0, 4) == 0:
+            case 't' when text[at..].StartsWith("true", StringComparison.Ordinal):
                 at += 4;
                 return new Flag(true);
-            case 'f' when string.CompareOrdinal(text, at, "false", 0, 5) == 0:
+            case 'f' when text[at..].StartsWith("false", StringComparison.Ordinal):
                 at += 5;
                 return new Flag(false);
-            case 'n' when string.CompareOrdinal(text, at, "null", 0, 4) == 0:
+            case 'n' when text[at..].StartsWith("null", StringComparison.Ordinal):
                 at += 4;
                 return Nothing.Value;
             case '-' or (>= '0' and <= '9'):
@@ -334,7 +409,7 @@ internal static unsafe class ForgeJSONObjects
         }
     }
 
-    private static Number ReadNumber(string text, ref int at)
+    private static Number ReadNumber(ReadOnlySpan<char> text, ref int at)
     {
         int start = at;
         bool whole = true;
@@ -370,22 +445,22 @@ internal static unsafe class ForgeJSONObjects
             return new Number(negative ? -(double)digits : digits, whole);
         }
 
-        double value = double.Parse(text.AsSpan(start, at - start), NumberStyles.Float, CultureInfo.InvariantCulture);
+        double value = double.Parse(text[start..at], NumberStyles.Float, CultureInfo.InvariantCulture);
         return new Number(value, whole);
     }
 
     // What a text stops being only itself at: its end, an escape, and what may not be in one
     private static readonly SearchValues<char> Special = SearchValues.Create([.. Enumerable.Range(0, ' ').Select(c => (char)c), '"', '\\']);
 
-    private static string ReadText(string text, ref int at)
+    private static string ReadText(ReadOnlySpan<char> text, ref int at, string? hint = null)
     {
         at++;
-        int plain = text.AsSpan(at).IndexOfAny(Special);
+        int plain = text[at..].IndexOfAny(Special);
         if (plain >= 0 && text[at + plain] == '"')
         {
-            string whole = text.Substring(at, plain);
+            ReadOnlySpan<char> whole = text.Slice(at, plain);
             at += plain + 1;
-            return whole;
+            return hint is not null && whole.SequenceEqual(hint) ? hint : whole.ToString();
         }
 
         var built = new StringBuilder();
@@ -414,7 +489,7 @@ internal static unsafe class ForgeJSONObjects
                 case 'r': built.Append('\r'); break;
                 case 't': built.Append('\t'); break;
                 case 'u' when at + 4 <= text.Length
-                    && int.TryParse(text.AsSpan(at, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int code):
+                    && int.TryParse(text.Slice(at, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int code):
                     built.Append((char)code);
                     at += 4;
                     break;
@@ -424,12 +499,12 @@ internal static unsafe class ForgeJSONObjects
         }
     }
 
-    private static void SkipSpace(string text, ref int at)
+    private static void SkipSpace(ReadOnlySpan<char> text, ref int at)
     {
         while (at < text.Length && text[at] is ' ' or '\t' or '\n' or '\r') at++;
     }
 
-    private static Malformed Unexpected(string text, int at) => at >= text.Length
+    private static Malformed Unexpected(ReadOnlySpan<char> text, int at) => at >= text.Length
         ? new Malformed("Unexpected end of JSON input")
         : new Malformed($"Unexpected token '{text[at]}' in JSON at position {at}");
 
@@ -534,7 +609,7 @@ internal static unsafe class ForgeJSONObjects
                         JSONField field = plan.Fields[i];
                         Node value = i < fields.Values.Count && fields.Values[i].Key == field.Name
                             ? fields.Values[i].Value
-                            : fields.Values.Find(p => p.Key == field.Name).Value ?? Nothing.Value;
+                            : fields.Get(field.Name);
                         made[1 + field.Index] = Make(f, value, field.Declared);
                     }
 
@@ -814,22 +889,83 @@ internal static unsafe class ForgeJSONObjects
 
     internal sealed class Fields(List<(string Key, Node Value)> values) : Node
     {
+        // Small objects use their ordered field list directly. Index larger records once, for
+        // duplicate keys while reading and for fields in a different order when materializing.
+        private const int IndexThreshold = 24;
+        private Dictionary<string, int>? _indices;
+
         public List<(string Key, Node Value)> Values { get; } = values;
+
+        public void Put(string key, Node value)
+        {
+            int index = Find(key);
+            if (index >= 0)
+            {
+                Values[index] = (key, value);
+                return;
+            }
+
+            _indices?.Add(key, Values.Count);
+            Values.Add((key, value));
+        }
+
+        public Node Get(string key)
+        {
+            int index = Find(key);
+            return index < 0 ? Nothing.Value : Values[index].Value;
+        }
+
+        private int Find(string key)
+        {
+            if (Values.Count < IndexThreshold)
+            {
+                for (int i = 0; i < Values.Count; i++)
+                    if (Values[i].Key == key) return i;
+                return -1;
+            }
+
+            if (_indices is null)
+            {
+                _indices = new Dictionary<string, int>(Values.Count, StringComparer.Ordinal);
+                for (int i = 0; i < Values.Count; i++) _indices.Add(Values[i].Key, i);
+            }
+
+            return _indices.GetValueOrDefault(key, -1);
+        }
     }
 
     private sealed class Malformed(string message) : Exception(message);
 
-    private sealed class Writer
+    private sealed class Writer(int capacity = 16)
     {
+        // One small writer per thread. A nested call always gets independent state.
+        [ThreadStatic] private static Writer? _spare;
         private readonly HashSet<nint> _open = [];
 
-        public StringBuilder Text { get; } = new();
+        public StringBuilder Text { get; } = new(capacity);
 
-        public string Indent { get; init; } = string.Empty;
+        public string Indent { get; private set; } = string.Empty;
 
         public HashSet<string>? Keys { get; set; }
 
         public string? Fault { get; private set; }
+
+        public static Writer Take(string indent)
+        {
+            Writer writer = _spare ?? new Writer(128);
+            _spare = null;
+            writer.Indent = indent;
+            return writer;
+        }
+
+        public void Recycle()
+        {
+            if (Text.Capacity > 2048 || _open.Count != 0 || Fault is not null) return;
+            Text.Clear();
+            Keys = null;
+            Indent = string.Empty;
+            _spare = this;
+        }
 
         // A reference written; false when it is nothing JSON can say (a function)
         public bool Value(ulong* value, int depth)
@@ -856,7 +992,7 @@ internal static unsafe class ForgeJSONObjects
                         }
                         if ((info & ForgeCasts.BoxTag) != ForgeCasts.BoxTag)
                         {
-                            Text.Append(((long)value[1]).ToString(CultureInfo.InvariantCulture));
+                            Whole((long)value[1]);
                             return true;
                         }
 
@@ -886,9 +1022,7 @@ internal static unsafe class ForgeJSONObjects
                     Text.Append(word != 0 ? "true" : "false");
                     return true;
                 case BytecodeTypeKind.F32 or BytecodeTypeKind.F64:
-                    double real = BitConverter.Int64BitsToDouble((long)word);
-                    // A negative zero is 0, and what JSON has no number for is null
-                    Text.Append(real == 0.0 ? "0" : double.IsFinite(real) ? real.ToString("R", CultureInfo.InvariantCulture).Replace("E", "e", StringComparison.Ordinal) : "null");
+                    Real(BitConverter.Int64BitsToDouble((long)word));
                     return true;
                 default:
                     // A char is text
@@ -898,11 +1032,34 @@ internal static unsafe class ForgeJSONObjects
                     }
                     else
                     {
-                        Text.Append(((long)word).ToString(CultureInfo.InvariantCulture));
+                        Whole((long)word);
                     }
 
                     return true;
             }
+        }
+
+        private void Whole(long value)
+        {
+            Span<char> digits = stackalloc char[20];
+            int start = ForgeStrings.WriteDecimal(digits, value);
+            Text.Append(digits[start..]);
+        }
+
+        private void Real(double value)
+        {
+            if (value == 0.0 || !double.IsFinite(value))
+            {
+                Text.Append(value == 0.0 ? "0" : "null");
+                return;
+            }
+
+            // A round-trip double fits in 17 significant digits plus the sign, point and exponent.
+            Span<char> digits = stackalloc char[32];
+            if (!value.TryFormat(digits, out int length, "R", CultureInfo.InvariantCulture))
+                throw new InvalidOperationException("Double exceeded the round-trip buffer");
+            digits[..length].Replace('E', 'e');
+            Text.Append(digits[..length]);
         }
 
         private bool Open(ulong* value, int depth)
@@ -913,7 +1070,7 @@ internal static unsafe class ForgeJSONObjects
                 return true;
             }
 
-            if (_open.Contains((nint)value))
+            if (!_open.Add((nint)value))
             {
                 Fault = "Converting circular structure to JSON";
                 return true;
@@ -925,13 +1082,7 @@ internal static unsafe class ForgeJSONObjects
         private bool Array(ulong* array, int depth)
         {
             if (Fault is not null) return true;
-            _open.Add((nint)array);
-            BytecodeTypeKind kind = ForgeDynamic.ItemKind(array);
-            Items((long)array[1], depth, i =>
-            {
-                // Nothing JSON can say, in an array: null
-                if (!Word(LoadItem(array, i, kind), kind, ForgeArrays.Element(array), depth + 1)) Text.Append("null");
-            });
+            Items(array, (long)array[1], depth);
             _open.Remove((nint)array);
             return true;
         }
@@ -943,22 +1094,18 @@ internal static unsafe class ForgeJSONObjects
             if (id == 0)
             {
                 Text.Append("{}");
+                _open.Remove((nint)value);
                 return true;
             }
 
             JSONPlan plan = ForgeJSONPlans.Of(id);
-            _open.Add((nint)value);
 
             // A List is the array of what it holds
             if (plan.Items >= 0 && plan.Count >= 0)
             {
                 var array = (ulong*)value[1 + plan.Items];
                 long length = array == null ? 0 : (long)value[1 + plan.Count];
-                BytecodeTypeKind kind = array == null ? BytecodeTypeKind.Ptr : ForgeDynamic.ItemKind(array);
-                Items(length, depth, i =>
-                {
-                    if (!Word(LoadItem(array, i, kind), kind, ForgeArrays.Element(array), depth + 1)) Text.Append("null");
-                });
+                Items(array, length, depth);
                 _open.Remove((nint)value);
                 return true;
             }
@@ -989,8 +1136,8 @@ internal static unsafe class ForgeJSONObjects
             ReadOnlySpan<ulong> pairs = ForgeProperties.Pairs(value);
             for (int i = 0; i < pairs.Length && pairs[i] != 0 && Fault is null; i += 2)
             {
-                string name = ForgeStrings.Span((ulong*)pairs[i]).ToString();
-                if (Keys is not null && !Keys.Contains(name)) continue;
+                ReadOnlySpan<char> name = ForgeStrings.Span((ulong*)pairs[i]);
+                if (Keys is not null && !Keys.Contains(name.ToString())) continue;
                 var held = (ulong*)pairs[i + 1];
                 if (held != null && Sweeper.KindOf(*held) == Sweeper.KindDelegate) continue;
                 Text.Append(first ? "" : ",");
@@ -1007,17 +1154,23 @@ internal static unsafe class ForgeJSONObjects
             return true;
         }
 
-        private void Items(long length, int depth, Action<long> item)
+        private void Items(ulong* array, long length, int depth)
         {
             Text.Append('[');
-            for (long i = 0; i < length && Fault is null; i++)
+            if (length > 0)
             {
-                Text.Append(i > 0 ? "," : "");
-                Line(depth + 1);
-                item(i);
+                BytecodeTypeKind kind = ForgeDynamic.ItemKind(array);
+                ASLType element = ForgeArrays.Element(array);
+                for (long i = 0; i < length && Fault is null; i++)
+                {
+                    if (i > 0) Text.Append(',');
+                    Line(depth + 1);
+                    if (!Word(LoadItem(array, i, kind), kind, element, depth + 1)) Text.Append("null");
+                }
+
+                Line(depth);
             }
 
-            if (length > 0) Line(depth);
             Text.Append(']');
         }
 

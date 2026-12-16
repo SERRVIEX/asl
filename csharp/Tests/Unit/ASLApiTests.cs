@@ -89,13 +89,10 @@ public class ASLApiTests
         }
         """;
 
-    public static TheoryData<string> Engines => ["forge"];
-
-    [Theory]
-    [MemberData(nameof(Engines))]
-    public void RunAndCallTakeAndGiveBackPlainHostValues(string engine)
+    [Fact]
+    public void RunAndCallTakeAndGiveBackPlainHostValues()
     {
-        using ASLScript script = Make(engine);
+        using ASLScript script = ASLScript.Forge(Source);
         Assert.Equal("ran", script.Run());
         Assert.Equal(84L, script.Call("Game.Rules.doubled", 42));
         Assert.Equal(1.25, script.Call<double>("Game.Rules.half", 2.5));
@@ -105,11 +102,10 @@ public class ASLApiTests
         Assert.Equal(["a", "b"], script.Call<string[]>("Game.Rules.words")!);
     }
 
-    [Theory]
-    [MemberData(nameof(Engines))]
-    public void TheScriptsObjectsAreReachedByName(string engine)
+    [Fact]
+    public void TheScriptsObjectsAreReachedByName()
     {
-        using ASLScript script = Make(engine);
+        using ASLScript script = ASLScript.Forge(Source);
         ASLInstance player = script.Create("Game.Player", "Ada", 30);
         Assert.Equal("Game.Player", player.TypeName);
         Assert.Equal("Ada", player.Get<string>("name"));
@@ -125,31 +121,28 @@ public class ASLApiTests
         Assert.Equal("Grace 10", made.Call<string>("describe"));
     }
 
-    [Theory]
-    [MemberData(nameof(Engines))]
-    public void AClosureTheScriptHandsBackIsCalledFromTheHost(string engine)
+    [Fact]
+    public void AClosureTheScriptHandsBackIsCalledFromTheHost()
     {
-        using ASLScript script = Make(engine);
+        using ASLScript script = ASLScript.Forge(Source);
         ASLInstance add = script.Call<ASLInstance>("Game.Rules.adder", 7)!;
         Assert.Equal(17, add.Invoke(10));
     }
 
-    [Theory]
-    [MemberData(nameof(Engines))]
-    public void HostFunctionsAreBoundAndCanCallBackIntoTheScript(string engine)
+    [Fact]
+    public void HostFunctionsAreBoundAndCanCallBackIntoTheScript()
     {
-        using ASLScript script = Make(engine);
+        using ASLScript script = ASLScript.Forge(Source);
         script.Bind("Game.Bridge.twice", (_, a) => Value.Int(a[0].Bits * 2));
         script.Bind("Game.Bridge.apply", (context, a) => context.Invoke(a[0].Object, a[1]));
         Assert.Equal(42, script.Call<int>("Game.Rules.twice", 21));
         Assert.Equal(50, script.Call<int>("Game.Rules.callback", 5));
     }
 
-    [Theory]
-    [MemberData(nameof(Engines))]
-    public void WhatTheScriptThrowsArrivesAsAnASLException(string engine)
+    [Fact]
+    public void WhatTheScriptThrowsArrivesAsAnASLException()
     {
-        using ASLScript script = Make(engine);
+        using ASLScript script = ASLScript.Forge(Source);
         ASLException thrown = Assert.Throws<ASLException>(() => script.Call("Game.Rules.fail"));
         Assert.Equal("System.InvalidOperationException", thrown.ScriptType);
         Assert.Equal("nope", thrown.ScriptMessage);
@@ -716,7 +709,7 @@ public class ASLApiTests
 
     [Theory]
     [InlineData("const x = 1; x = 2;", "'x' is a const and cannot be assigned")]
-    [InlineData("const x = 1; x = 2;", "'x' is a const and cannot be assigned")]
+    [InlineData("let x;", "'x' has no type and no value")]
     public void ConstsAreNeverWrittenAndLetNeedsAType(string body, string error)
     {
         var compilation = new Compilation();
@@ -1102,6 +1095,4 @@ public class ASLApiTests
         compilation.BindBodies();
         Assert.Contains(compilation.Diagnostics.Items, d => d.Format().Contains(error, StringComparison.Ordinal));
     }
-
-    private static ASLScript Make(string engine) => ASLScript.Forge(Source);
 }

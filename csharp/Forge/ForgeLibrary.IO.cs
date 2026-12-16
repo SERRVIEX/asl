@@ -1,4 +1,5 @@
 #nullable enable
+using System;
 using System.Collections.Generic;
 
 namespace ASL.Forge;
@@ -28,20 +29,20 @@ internal static unsafe partial class ForgeLibrary
     // How much of an absolute path is its root: "/" or a drive and its separator
     private static int RootLength(string path) => !IsAbsolute(path) ? 0 : IsSeparator(path[0]) ? 1 : 3;
 
-    private static int LastSeparator(string path) => path.LastIndexOfAny(['/', '\\']);
+    private static int LastSeparator(ReadOnlySpan<char> path) => path.LastIndexOfAny('/', '\\');
 
-    private static string FileName(string path)
+    private static ReadOnlySpan<char> FileName(ReadOnlySpan<char> path)
     {
         int at = LastSeparator(path);
         return at < 0 ? path : path[(at + 1)..];
     }
 
     // With its dot; a leading dot is not an extension (`.gitignore` is a name)
-    private static string Extension(string path)
+    private static ReadOnlySpan<char> Extension(ReadOnlySpan<char> path)
     {
-        string name = FileName(path);
+        ReadOnlySpan<char> name = FileName(path);
         int dot = name.LastIndexOf('.');
-        return dot <= 0 ? string.Empty : name[dot..];
+        return dot <= 0 ? default : name[dot..];
     }
 
     private static string PathOf(ulong* f, int word) => ForgeStrings.Span(Ref(f, word)).ToString();
@@ -75,14 +76,14 @@ internal static unsafe partial class ForgeLibrary
     // alone)
     private static ForgeInstruction* PathWithoutExtension(ForgeInstruction* ip, ulong* f)
     {
-        string path = PathOf(f, ip->B);
+        ReadOnlySpan<char> path = PathOf(f, ip->B);
         return Answer(ip, f, path[..(path.Length - Extension(path).Length)]);
     }
 
     // Everything before the last separator: "" with none, "/" for one at the start
     private static ForgeInstruction* PathDirectory(ForgeInstruction* ip, ulong* f)
     {
-        string path = PathOf(f, ip->B);
+        ReadOnlySpan<char> path = PathOf(f, ip->B);
         int at = LastSeparator(path);
         return Answer(ip, f, at < 0 ? string.Empty : at == 0 ? "/" : path[..at]);
     }

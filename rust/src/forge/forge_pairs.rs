@@ -215,13 +215,15 @@ impl ForgePairs {
 
     /// The handler that runs a field's load, the load of an item of it and what comes third, or None.
     pub fn item_of(first: ForgeHandler, second: ForgeHandler, third: ForgeHandler) -> Option<ForgeHandler> {
-        if first as usize != ForgeOps::load_field::<Whole> as usize || second as usize != ForgeOps::load_element::<LongElement, Whole> as usize {
+        if !std::ptr::fn_addr_eq(first, ForgeOps::load_field::<Whole> as ForgeHandler)
+            || !std::ptr::fn_addr_eq(second, ForgeOps::load_element::<LongElement, Whole> as ForgeHandler)
+        {
             return None;
         }
-        if third as usize == ForgeOps::r#return as usize {
+        if std::ptr::fn_addr_eq(third, ForgeOps::r#return as ForgeHandler) {
             return Some(ForgeOps::load_field_then::<Whole, ElementThen<Return>>);
         }
-        if third as usize == ForgeOps::load_field::<Whole> as usize {
+        if std::ptr::fn_addr_eq(third, ForgeOps::load_field::<Whole> as ForgeHandler) {
             return Some(ForgeOps::load_field_then::<Whole, ElementThen<Field>>);
         }
         None

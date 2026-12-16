@@ -2,7 +2,6 @@ namespace ASL.Tests.Unit;
 
 using ASL.Forge;
 using ASL.Runtime;
-using ASL.Semantics;
 
 /// <summary>The collector under load: every language case again with a collection every few hundred bytes (what finds a
 /// value nothing holds on to), long runs, cycles, deep recursion, huge strings and arrays, many promises and

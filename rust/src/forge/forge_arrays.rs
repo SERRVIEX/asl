@@ -63,6 +63,11 @@ impl ForgeArrays {
         (*STATICS.get()).elements[((*array as u32) >> TYPE_SHIFT) as usize].clone().expect("an array of an element type forgotten")
     }
 
+    // A raw array used as storage can trace references without declaring an element class.
+    pub(crate) unsafe fn declared_element(header: u64) -> Option<ASLType> {
+        (*STATICS.get()).elements.get(((header as u32) >> TYPE_SHIFT) as usize).cloned().flatten()
+    }
+
     pub fn primitive(kind: TypeKind) -> ASLType {
         unsafe { (*STATICS.get()).types.primitive_of(kind) }
     }
@@ -112,7 +117,7 @@ impl ForgeArrays {
         }
     }
 
-    fn canonical(type_: &ASLType) -> ASLType {
+    pub(crate) fn canonical(type_: &ASLType) -> ASLType {
         unsafe {
             let types = &(*STATICS.get()).types;
             if bridge::primitive(type_).is_some() {

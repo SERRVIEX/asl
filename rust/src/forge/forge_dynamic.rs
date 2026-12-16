@@ -355,6 +355,7 @@ impl ForgeDynamic {
     // Spread: A the new object, B an array of the objects whose fields it takes, in order, a later one of a name
     // winning (where the first had it); a part that is no object (null) gives none
     pub unsafe fn spread(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        ForgeJSONObjects::collect_shapes_if_needed(f);
         let parts = w!(f, (*ip).b) as *mut u64;
         if !parts.is_null() && !Self::is_list(parts) {
             return Self::not_a_list(ip, f);

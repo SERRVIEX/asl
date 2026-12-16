@@ -289,7 +289,7 @@ public static class Builtins
             Slot.Any => types.Any,
             Slot.StringArray => types.Array(types.String),
             Slot.TypeHandle => types.Aggregate(created[TypeHandleName]),
-            _ => types.Void,
+            _ => throw new ArgumentOutOfRangeException(nameof(slot)),
         };
 
     /// <summary>Where a built-in type is reachable from.</summary>
@@ -305,9 +305,6 @@ public static class Builtins
     /// <summary>How a built-in member's type is spelled without a <see cref="TypeSystem"/> to hand.</summary>
     private enum Slot
     {
-        /// <summary>No type; a constructor-like member.</summary>
-        Void,
-
         /// <summary><c>bool</c>.</summary>
         Bool,
 

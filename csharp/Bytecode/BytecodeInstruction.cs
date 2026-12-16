@@ -431,6 +431,8 @@ public sealed class BytecodeFunction
         }
     }
 
+    internal void InvalidateSlotLimit() => _slotLimit = -1;
+
     /// <summary>How many registers it defines.</summary>
     public int RegisterCount => _nextRegister;
 

@@ -18,6 +18,13 @@ internal static unsafe class ForgeArrays
 
     public static ASLType Element(ulong* array) => Elements[(int)((uint)*array >> TypeShift)];
 
+    // A raw array used as storage can trace references without declaring an element class.
+    internal static ASLType? DeclaredElement(ulong header)
+    {
+        int id = (int)((uint)header >> TypeShift);
+        return id < Elements.Count ? Elements[id] : null;
+    }
+
     public static ASLType Primitive(TypeKind kind) => Types.PrimitiveOf(kind);
 
     public static ulong Info(TypeKind kind) => Info(Types.PrimitiveOf(kind));
@@ -58,7 +65,7 @@ internal static unsafe class ForgeArrays
         Types.Forget(owned);
     }
 
-    private static ASLType Canonical(ASLType type) => type switch
+    internal static ASLType Canonical(ASLType type) => type switch
     {
         PrimitiveType when type.ToString() == "object" => Types.Object,
         PrimitiveType => Types.PrimitiveOf(type.Kind),

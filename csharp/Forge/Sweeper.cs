@@ -247,7 +247,8 @@ internal static unsafe class Sweeper
 
     /// <summary>Marks everything reachable from the roots and frees the rest.</summary>
     /// <param name="frame">The innermost frame on Forge's stack, or null when no run is in progress.</param>
-    public static void Collect(ulong* frame)
+    /// <param name="collectShapes">Also trace generated types at a safe boundary between documents.</param>
+    public static void Collect(ulong* frame, bool collectShapes = false)
     {
         Rebudget();
         Collections++;
@@ -301,7 +302,9 @@ internal static unsafe class Sweeper
             }
         }
 
-        Drain();
+        ForgeJSONObjects.ShapeSweep? shapes = collectShapes ? ForgeJSONObjects.BeginShapeSweep() : null;
+        Drain(shapes);
+        shapes?.Finish();
 
         // Embedded headers are not swept separately: their owner's allocation is. Clear their marks
         // now, while every owner reached through an interior pointer is still known live.
@@ -383,7 +386,7 @@ internal static unsafe class Sweeper
     }
 
     // Follows the references of everything marked, until nothing new is
-    private static void Drain()
+    private static void Drain(ForgeJSONObjects.ShapeSweep? shapes)
     {
         while (MarkStack.Count > 0)
         {
@@ -395,7 +398,9 @@ internal static unsafe class Sweeper
             {
                 case KindObject:
                     {
-                        ForgeTypeInfo* info = ForgeTypes.Infos + (int)(header & 0xFFFFFFFF);
+                        int id = (int)(header & 0xFFFFFFFF);
+                        shapes?.Mark(ForgeTypes.TypeOf(id));
+                        ForgeTypeInfo* info = ForgeTypes.Infos + id;
                         for (int i = 0; i < info->ReferenceCount; i++)
                         {
                             Mark(block[info->ReferenceWords[i]]);
@@ -411,6 +416,7 @@ internal static unsafe class Sweeper
 
                 case KindArray when (header & ArrayOfReferences) != 0:
                     {
+                        shapes?.Mark(ForgeArrays.DeclaredElement(header));
                         long length = (long)block[1];
                         for (long i = 0; i < length; i++)
                         {

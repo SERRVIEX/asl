@@ -294,20 +294,15 @@ impl<'a> BytecodeGenerator<'a> {
         if let Some(aggregate) = receiver.as_ref().and_then(|r| r.as_aggregate()) {
             let definition = aggregate.definition();
             let parameters = definition.type_parameters();
-            let count = parameters.len().min(aggregate.type_arguments().len());
-            for i in 0..count {
-                ordered.push((parameters[i].clone(), self.concrete(&aggregate.type_arguments()[i])));
+            for (parameter, argument) in parameters.iter().zip(aggregate.type_arguments()) {
+                ordered.push((parameter.clone(), self.concrete(argument)));
             }
         }
 
-        let type_parameters = method.type_parameters();
-        let mut i = 0;
-        while i < type_parameters.len() && i < method_arguments.len() {
-            if !method_arguments[i].is_error() {
-                ordered.push((type_parameters[i].clone(), self.concrete(&method_arguments[i])));
+        for (parameter, argument) in method.type_parameters().iter().zip(method_arguments) {
+            if !argument.is_error() {
+                ordered.push((parameter.clone(), self.concrete(argument)));
             }
-
-            i += 1;
         }
 
         if ordered.is_empty() {

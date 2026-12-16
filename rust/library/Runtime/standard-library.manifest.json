@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "inputSha256": "bc74abea62bd16c7c40503c8aa9cbc08f40dca861ee552829ba503456b327bed",
-  "artifactSha256": "34f6d4ec6bbcb6b9e9625b9671c2858f9e35b38dc2a9bbbba42524c0aed64201",
+  "inputSha256": "f10b3ddd863a02d567bd73bfea75e259b1d3f6c4d0a5f55b618bbe91a5dceb7c",
+  "artifactSha256": "594c6e84ecba82f9813de5eb1270f87e7ee8f14d159444e07c13d0540df4d837",
   "librarySha256": "316de7863cbf035105ac39d21907a7a44a42d6faa4cd4020e078d5d566b1d056",
   "aslxVersion": 2,
   "compilerVersion": "asl 1",
@@ -436,11 +436,11 @@
     },
     {
       "path": "src/bytecode/bytecode_generator.rs",
-      "sha256": "2f2bcc580449c6865e912413ba2b58e55b0f4ea1f76c9b390bf6fe860ef524ad"
+      "sha256": "d978b8dbe08e9ed3c04ab2e3064c3cab5c869f4a542e997610f72f948b1fe8b4"
     },
     {
       "path": "src/bytecode/bytecode_generator_async.rs",
-      "sha256": "c39ed4a645d07030e402b1d77f790160b0294ff5e31647f899c1d005505242e1"
+      "sha256": "82dd5bd3295ec54dc9871b3f4c9f8d725040acfc000417026040349f66c52fed"
     },
     {
       "path": "src/bytecode/bytecode_generator_calls.rs",
@@ -460,7 +460,7 @@
     },
     {
       "path": "src/bytecode/bytecode_generator_generics.rs",
-      "sha256": "70897cf1965c64f1851dd28c234b81ffe1d81f59dc0c8240077d8d98cadfe29d"
+      "sha256": "c7dc81b6641ce9874a1a7a3c077f6b66c496677b7f0cc87ea02529fc6d601b2c"
     },
     {
       "path": "src/bytecode/bytecode_generator_inline.rs",
@@ -468,19 +468,19 @@
     },
     {
       "path": "src/bytecode/bytecode_generator_iterators.rs",
-      "sha256": "e1564427059643e834eb6f7f2ed308e5815844245805d37e968a6a1bd3c1e42f"
+      "sha256": "79465c35801d7e615e9e8bbeeb04ef0f9a7237f9607f6fc34f06176e1196dbc7"
     },
     {
       "path": "src/bytecode/bytecode_generator_loops.rs",
-      "sha256": "efe8c42f0b3cb53e929df6ff81568d67c7a09347f453e1a038488f4fc4aeb3a5"
+      "sha256": "0210667718076545ecf5361f7b3c9ad782e2a6b84f6b8ec62e1ef3c4d8b40268"
     },
     {
       "path": "src/bytecode/bytecode_generator_value_equality.rs",
-      "sha256": "babe0deaba353de266822d242e15cc3d269e4524f7ea03b8be5df0f353866a07"
+      "sha256": "0a1258c5b0ceef995f0f88d30f7f036640ff28b0ac3fc0f354e72c16226b7069"
     },
     {
       "path": "src/bytecode/bytecode_instruction.rs",
-      "sha256": "3f135f65a74ecfa941f647286507affb03abbc8e0b1a89568f671601fb43a37a"
+      "sha256": "49af160a7814e58a6ec214a8f0c80f0c86b470174c39ba70c81a6bdbf64166fd"
     },
     {
       "path": "src/bytecode/bytecode_printer.rs",
@@ -496,11 +496,27 @@
     },
     {
       "path": "src/bytecode/constant_values.rs",
-      "sha256": "a316945cbd2a82f631605eb060ddc916d0a3c54aa13a544ec8041962573209dc"
+      "sha256": "78110edef8896e4cbf6a0ad13cea0cb80f27e49693bd72191012545d52f0c946"
+    },
+    {
+      "path": "src/bytecode/dead_code.rs",
+      "sha256": "d10b43d563b6c5d0a9317d9455d2675ba045b62585103d708a37e73fc3382d95"
+    },
+    {
+      "path": "src/bytecode/function_specialization.rs",
+      "sha256": "dfbf50adb217708047a0b47c56f1b61c14c1a76cece165df5a33ea7bb7d4bbea"
     },
     {
       "path": "src/bytecode/inline.rs",
-      "sha256": "b020d50a34a372ef7c6e47aa053f8a3d9eb0c48931aaed6a105354dbba684ed4"
+      "sha256": "ab39abf5510fcf83f0462089f84f1dd352e4189f0efbc7edf945909e358328e9"
+    },
+    {
+      "path": "src/bytecode/jump_threading.rs",
+      "sha256": "28c1db50483646715a1773368b1515d6d2cb293b3e5be684a0a727b4819c8ac8"
+    },
+    {
+      "path": "src/bytecode/known_bits.rs",
+      "sha256": "ce8ffa0f5932b1d9a0fca90a32a561e43e210545082c5bde3179d79e4543df09"
     },
     {
       "path": "src/bytecode/layout.rs",
@@ -508,23 +524,47 @@
     },
     {
       "path": "src/bytecode/loop_invariants.rs",
-      "sha256": "72eae82ead6c40626d2c329504da3b7ec8acc379ee63d033ce4acf4f900c6c18"
+      "sha256": "e1a4eda635626d5b9095ee0d5765b693921b510884643f11a0541a59122eefbe"
     },
     {
       "path": "src/bytecode/mod.rs",
-      "sha256": "baa1db4b72667872bb816f5fcf934e9ccf66be1e8911ff7a17a6e2cd2403ea10"
+      "sha256": "8a756a69655b022e71e59e05244d5b5b5b15f00a9f8ed10c07157b7cfcf1a58d"
+    },
+    {
+      "path": "src/bytecode/numeric_fact.rs",
+      "sha256": "3076c2231600bca35697bf01291c01be2a0192f9b6a63662f2b20fa80e1df018"
+    },
+    {
+      "path": "src/bytecode/numeric_locals.rs",
+      "sha256": "9abaaa25a868041606311ce49b0416253aa983c1430ac41f5b6d6e364f01a5cd"
     },
     {
       "path": "src/bytecode/op.rs",
-      "sha256": "f40f315aec3f8fb40155ea459f7672f61b925af2e52114faa5de64041ac99aa1"
+      "sha256": "3c618be9cd460bd314c716a84291fccbccbb20c6bd2856f28daa21f0957c45e0"
     },
     {
       "path": "src/bytecode/optimise.rs",
-      "sha256": "a39864e2ada4e8693526d58393913994c217fe80fd16ae6472fd4eca137dbd53"
+      "sha256": "8b00fb64f25b8b6797f4b6857f96916b9c09e95dbc62198cf6ad92da027593d3"
+    },
+    {
+      "path": "src/bytecode/partial_escape.rs",
+      "sha256": "2e3f7dae13fed4056993163f8cd7fb52e719eb40b2610c1727864ca56a60465a"
     },
     {
       "path": "src/bytecode/place.rs",
       "sha256": "51ed175eabbdc74446df8f2c89ae11f3b61e2ee4d662b50a1d8850ec72240cc6"
+    },
+    {
+      "path": "src/bytecode/reference_facts.rs",
+      "sha256": "2870cf3f64ddfe5f349e9ab55b643ba34bec5486dff9feb873755a57e4c63c0c"
+    },
+    {
+      "path": "src/bytecode/return_facts.rs",
+      "sha256": "58d8bd054328e559626b8d3440eaf3cd26a07aee38eb28ce238d39638c1f7368"
+    },
+    {
+      "path": "src/bytecode/script_locals.rs",
+      "sha256": "e0d99e818b6f968b151c1b2103290960cf1853f97c47fa6f71b578b690b93dc3"
     },
     {
       "path": "src/diagnostics.rs",
@@ -648,7 +688,7 @@
     },
     {
       "path": "src/runtime/host_functions.rs",
-      "sha256": "b4a9ec0d1f874312aa1713e3d69636f6b07630fd567f030b1ab2f6fd29c53287"
+      "sha256": "a5a17e9223ef354ba498a7407640c3f005b9c20f7761759086eccb7fc5047c9b"
     },
     {
       "path": "src/runtime/integer_conversion.rs",
@@ -764,7 +804,7 @@
     },
     {
       "path": "src/semantics/builtins.rs",
-      "sha256": "99791f8ee407a6f491356ee67ac0f4bb0cb1b08b03a25cec3bd8be2ea191759c"
+      "sha256": "0ee37971c66e5ff1b33c263236addceb5732b20a06d4b7e5a678a35c37566bcb"
     },
     {
       "path": "src/semantics/compilation.rs",
@@ -824,7 +864,7 @@
     },
     {
       "path": "src/semantics/type_scope.rs",
-      "sha256": "4232e1a895689351e4c23c7205de706df363f78ba17b168fcacc55b0e0a2c26d"
+      "sha256": "0c6948b5c08c4099f8c58838e1002e153240a73ec82014de1a82dab9cbc2a064"
     },
     {
       "path": "src/source.rs",

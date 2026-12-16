@@ -557,6 +557,14 @@ impl BytecodeBlock {
         &self.code
     }
 
+    // Both copies can hold strong references to this block or another loop member.
+    pub(crate) fn clear_instructions(&mut self) {
+        self.instructions.clear();
+        if !self.code.is_empty() {
+            self.code = Rc::from(Vec::new());
+        }
+    }
+
     /// Creates a block at `index` in the function, called `name` when printing.
     pub fn new(index: i32, name: impl Into<String>) -> BytecodeBlock {
         BytecodeBlock { index, name: name.into(), instructions: Vec::new(), code: Rc::from(Vec::new()) }
@@ -640,6 +648,10 @@ impl BytecodeFunction {
         self.slot_limit.get()
     }
 
+    pub(crate) fn invalidate_slot_limit(&self) {
+        self.slot_limit.set(-1);
+    }
+
     /// How many registers it defines.
     pub fn register_count(&self) -> i32 {
         self.next_register
@@ -690,8 +702,7 @@ impl BytecodeFunction {
     fn clear_blocks(&mut self) {
         for block in self.blocks.drain(..) {
             if let Ok(mut block) = block.try_borrow_mut() {
-                block.instructions.clear();
-                block.code = Rc::from(Vec::new());
+                block.clear_instructions();
             }
         }
     }

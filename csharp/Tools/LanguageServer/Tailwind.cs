@@ -117,8 +117,8 @@ internal static class Tailwind
         }
 
         // The theme's scales
-        Scale(made, theme, "fontSizes", "text", "font-size");
-        Scale(made, theme, "fontWeights", "font", "font-weight", weights: true);
+        Scale(made, theme, "text", "font-size");
+        Scale(made, theme, "font", "font-weight", weights: true);
         made.Add(new Utility("font-sans", "font-family: sans-serif", null));
         made.Add(new Utility("font-serif", "font-family: serif", null));
         made.Add(new Utility("font-mono", "font-family: monospace", null));
@@ -193,7 +193,7 @@ internal static class Tailwind
     }
 
     // A theme scale's names, read from `const sizes = [...]` / `const weights = [...]` in Theme.asl
-    private static void Scale(List<Utility> made, string theme, string scale, string head, string property, bool weights = false)
+    private static void Scale(List<Utility> made, string theme, string head, string property, bool weights = false)
     {
         string names = Regex.Match(theme, weights ? @"const weights = \[([^\]]*)\]" : @"const sizes = \[([^\]]*)\]").Groups[1].Value;
         string px = weights ? string.Empty : Regex.Match(theme, @"const px = \[([^\]]*)\]").Groups[1].Value;

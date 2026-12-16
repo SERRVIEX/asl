@@ -55,10 +55,10 @@ public static class ASLRuntime
         }
     }
 
-    /// <summary>Collects now, with no script running: what <see cref="Live"/> then says is what is held.</summary>
+    /// <summary>Collects now, preserving suspended script frames when called from a host callback.</summary>
     public static unsafe void Collect()
     {
         using ForgeGate.Hold gate = ForgeGate.Enter();
-        Sweeper.Collect(null);
+        Sweeper.Collect(ForgeStack.Calling, collectShapes: true);
     }
 }

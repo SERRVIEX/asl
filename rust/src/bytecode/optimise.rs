@@ -4,8 +4,13 @@ use super::bytecode_instruction::{BlockRef, BytecodeFunction, BytecodeInstructio
 use super::bytecode_type::BytecodeTypeKind;
 use super::common_expressions::CommonExpressions;
 use super::constant_values::ConstantValues;
+use super::dead_code::DeadCode;
+use super::jump_threading::JumpThreading;
+use super::known_bits::KnownBits;
 use super::loop_invariants::LoopInvariants;
-use super::op::Op;
+use super::op::{Op, Ops};
+use super::partial_escape::PartialEscape;
+use super::reference_facts::ReferenceFacts;
 
 /// Making the bytecode smaller, after it is generated and before it is run.
 ///
@@ -35,16 +40,46 @@ impl Optimise {
         changed += Self::fold_immediates(function);
         changed += Self::fold_constant_branches(function);
         changed += Self::merge_blocks(function);
+        changed += PartialEscape::run(function);
         changed += Self::reuse_expressions(function);
-        changed += Self::fold_numeric_constants(function);
+        changed += ReferenceFacts::run(function);
+        changed += KnownBits::run(function);
+        let numeric = Self::fold_numeric_constants(function);
+        changed += numeric;
         changed += Self::fold_constant_branches(function);
         changed += Self::merge_blocks(function);
-        changed += Self::hoist_loop_invariants(function);
+
+        // A known index or allocation size can expose a reference operation, whose
+        // answer can itself drive control flow. Allow one bounded round of feedback.
+        if numeric != 0 {
+            let observations = ReferenceFacts::run(function);
+            if observations != 0 {
+                changed += observations + Self::fold_numeric_constants(function);
+                changed += Self::fold_constant_branches(function);
+                changed += Self::merge_blocks(function);
+            }
+        }
+
+        let threaded = JumpThreading::run(function);
+        if threaded != 0 {
+            // A short-circuit temporary may now have only one writer. Forward
+            // that value and recheck the conditions it feeds.
+            changed += threaded + DeadCode::run(function);
+            changed += Self::reuse_expressions(function);
+            changed += Self::fold_numeric_constants(function);
+            changed += Self::fold_constant_branches(function);
+            changed += Self::merge_blocks(function);
+        }
 
         changed += Self::drop_zero_stores_into_new(function);
         changed += Self::reuse_loads(function);
         changed += Self::promote_slot_reads(function);
+        changed += DeadCode::run(function);
+        changed += Self::hoist_loop_invariants(function);
         changed += Self::promote_slot_writes(function);
+        changed += Self::shortcut_branches(function);
+        // Once stores disappear, both arms may lead directly to the same block.
+        changed += Self::collapse_identical_branches(function);
 
         // Last two: they consume what the passes above leave, and rewrite nothing those would look
         // at again.
@@ -87,59 +122,54 @@ impl Optimise {
     /// produced and where it is read. Only what an operand can carry — a wide constant keeps its
     /// instruction.
     pub fn fold_immediates(function: &mut BytecodeFunction) -> i32 {
-        let mut constants: HashMap<i32, BytecodeOperand> = HashMap::new();
-
+        let mut constants = HashMap::new();
+        let mut nulls = HashSet::new();
         for block in &function.blocks {
-            for instruction in &block.borrow().instructions {
-                if !instruction.has_result() || instruction.result_is_slot {
+            for ip in &block.borrow().instructions {
+                if !ip.has_result() || ip.result_is_slot {
                     continue;
                 }
-
-                if instruction.op == Op::ConstInt
-                    && (i32::MIN as i64..=i32::MAX as i64).contains(&instruction.int_constant)
-                {
-                    constants.insert(instruction.result, BytecodeOperand::immediate(instruction.int_constant));
-                } else if instruction.op == Op::ConstBool {
-                    constants.insert(instruction.result, BytecodeOperand::immediate(instruction.int_constant));
-                } else if instruction.op == Op::ConstFloat {
-                    constants.insert(instruction.result, BytecodeOperand::immediate_real(instruction.float_constant));
+                match ip.op {
+                    Op::ConstBool | Op::ConstInt if i32::try_from(ip.int_constant).is_ok() => {
+                        constants.insert(ip.result, BytecodeOperand::immediate(ip.int_constant));
+                    }
+                    Op::ConstFloat => {
+                        constants.insert(ip.result, BytecodeOperand::immediate_real(ip.float_constant));
+                    }
+                    Op::ConstNull => {
+                        nulls.insert(ip.result);
+                    }
+                    _ => {}
                 }
             }
         }
 
-        // A null only compared to (`node.left == null`): the word 0 in the compare, not a register made
-        // null first. Only there: a null stored, passed or returned keeps its instruction.
-        let mut nulls: HashMap<i32, BytecodeOperand> = HashMap::new();
+        // Only equality tests can use the zero word in place of a null reference.
         for block in &function.blocks {
-            for instruction in &block.borrow().instructions {
-                if instruction.op == Op::ConstNull && instruction.has_result() && !instruction.result_is_slot {
-                    nulls.insert(instruction.result, BytecodeOperand::immediate(0));
-                }
+            if nulls.is_empty() {
+                break;
             }
-        }
-
-        for block in &function.blocks {
-            for instruction in &block.borrow().instructions {
-                if matches!(instruction.op, Op::BrEq | Op::BrNe | Op::CmpEq | Op::CmpNe) {
+            for ip in &block.borrow().instructions {
+                if matches!(ip.op, Op::BrEq | Op::BrNe | Op::CmpEq | Op::CmpNe) {
                     continue;
                 }
-
-                for operand in &instruction.operands {
+                for operand in &ip.operands {
                     if operand.kind() == OperandKind::Register {
                         nulls.remove(&operand.index());
                     }
                 }
             }
         }
-
-        for (register, zero) in nulls {
-            constants.insert(register, zero);
+        for register in nulls {
+            constants.insert(register, BytecodeOperand::immediate(0));
         }
 
-        let mut changed = Self::rewrite(function, &constants);
-        let candidates: Vec<i32> = constants.keys().copied().collect();
-        changed += Self::drop_unread(function, candidates);
-        changed
+        if constants.is_empty() {
+            return 0;
+        }
+        let changed = Self::rewrite(function, &constants);
+        // Literals cannot introduce new reads of the replaced registers.
+        changed + Self::remove_definitions(function, |result| constants.contains_key(&result))
     }
 
     /// Turns a branch on a constant into the branch it always takes; how many were straightened.
@@ -155,14 +185,9 @@ impl Optimise {
                 continue;
             };
 
-            if last.op != Op::BrIf || last.operands[0].kind() != OperandKind::Immediate {
-                continue;
-            }
-
-            let taken = if last.operands[0].constant() != 0 { last.operands[1].clone() } else { last.operands[2].clone() };
-            last.op = Op::Br;
-            last.operands.clear();
-            last.operands.push(taken);
+            if !matches!(last.op, Op::BrIf | Op::Switch) || last.operands.len() < 2 { continue; }
+            let Some(taken) = ConstantValues::select(last, &last.operands[0]) else { continue };
+            ConstantValues::jump(last, &taken);
             changed += 1;
         }
 
@@ -221,6 +246,88 @@ impl Optimise {
             }
         }
 
+        changed += Self::remove_unreachable(function);
+        Self::renumber(function);
+        changed
+    }
+
+    // A chain of nested conditionals can end with one empty join per arm. Keep loop preheaders
+    // until invariant motion is finished, then branch straight to the first useful instruction.
+    fn shortcut_branches(function: &mut BytecodeFunction) -> i32 {
+        if function.blocks.len() < 3 {
+            return 0;
+        }
+
+        let mut jumps = HashMap::new();
+        for block in function.blocks.iter().skip(1) {
+            let current = block.borrow();
+            if let [ip] = current.instructions.as_slice() {
+                if ip.op == Op::Br && ip.unwind.is_none() && ip.operands.len() == 1 {
+                    jumps.insert(block.clone(), ip.operands[0].block());
+                }
+            }
+        }
+        if jumps.is_empty() {
+            return 0;
+        }
+
+        let mut changed = 0;
+        let mut path = Vec::new();
+        for block in &function.blocks {
+            let mut current = block.borrow_mut();
+            let Some(branch) = current.instructions.last_mut() else { continue };
+            // Only ordinary branches participate. Switch tables and exception edges retain
+            // their original targets, even when they share a block with an ordinary branch.
+            if !(Op::Br..=Op::BrGe).contains(&branch.op) && !(Op::BrEqReal..=Op::BrGeReal).contains(&branch.op) {
+                continue;
+            }
+
+            for operand in &mut branch.operands {
+                let mut end = operand.block();
+                // An empty link marks the path being walked. A cycle has no destination and
+                // stays intact. Cache the end so shared tails are traversed only once.
+                while let Some(step) = &end {
+                    let Some(next) = jumps.get_mut(step) else { break };
+                    path.push(step.clone());
+                    end = next.take();
+                }
+                if path.is_empty() {
+                    continue;
+                }
+                for step in path.drain(..) {
+                    jumps.insert(step, end.clone());
+                }
+                if let Some(target) = end {
+                    if target != *block {
+                        *operand = BytecodeOperand::for_block(&target);
+                        changed += 1;
+                    }
+                }
+            }
+        }
+
+        if changed == 0 { 0 } else { changed + Self::remove_unreachable(function) }
+    }
+
+    fn collapse_identical_branches(function: &mut BytecodeFunction) -> i32 {
+        let mut changed = 0;
+        for block in &function.blocks {
+            let mut current = block.borrow_mut();
+            let Some(ip) = current.instructions.last_mut() else { continue };
+            if ip.unwind.is_some() || (!(Op::BrIf..=Op::BrGe).contains(&ip.op) && !(Op::BrEqReal..=Op::BrGeReal).contains(&ip.op)) {
+                continue;
+            }
+            let [.., yes, no] = ip.operands.as_slice() else { continue };
+            let Some(target) = no.block() else { continue };
+            if yes.block().as_ref() == Some(&target) {
+                ConstantValues::jump(ip, &target);
+                changed += 1;
+            }
+        }
+        if changed == 0 { 0 } else { changed + Self::merge_blocks(function) + DeadCode::run(function) }
+    }
+
+    fn remove_unreachable(function: &mut BytecodeFunction) -> i32 {
         // Remove an entire unreachable region together. Counting mentions alone leaves its
         // downstream blocks behind, possibly reading registers defined in a block just removed
         // (especially a landing pad followed by finally/rethrow blocks).
@@ -238,16 +345,17 @@ impl Optimise {
             }
         }
 
-        let mut i = function.blocks.len();
-        while i > 1 {
-            i -= 1;
-            if !reachable.contains(&function.blocks[i]) {
-                function.blocks.remove(i);
-                changed += 1;
+        let before = function.blocks.len();
+        function.blocks.retain(|block| {
+            if reachable.contains(block) {
+                return true;
             }
-        }
-
-        changed
+            // Removed loops will never reach BytecodeFunction::drop. Break their
+            // reference cycles while we still have the complete set of blocks.
+            block.borrow_mut().clear_instructions();
+            false
+        });
+        (before - function.blocks.len()) as i32
     }
 
     /// Deletes a load an earlier load in the same block already answered; how many were reused.
@@ -322,13 +430,7 @@ impl Optimise {
                 match instruction.op {
                     // A call can do anything, and a store through an address names a place the
                     // instruction does not say. Both mean everything held is now a guess.
-                    Op::Call
-                    | Op::CallVirt
-                    | Op::CallIface
-                    | Op::Invoke
-                    | Op::CallDelegate
-                    | Op::New
-                    | Op::Store => {
+                    op if Ops::may_call(op) || matches!(op, Op::New | Op::Store) => {
                         statics.clear();
                         fields.clear();
                         elements.clear();
@@ -470,7 +572,7 @@ impl Optimise {
             }
         }
 
-        changed += Self::drop_unread(function, zeros.into_iter().collect());
+        changed += Self::drop_unread(function, zeros);
         changed
     }
 
@@ -480,10 +582,8 @@ impl Optimise {
     /// and every read of one is its own instruction. A slot operand is that same read, done by the
     /// instruction that wanted the value.
     ///
-    /// Conservative on purpose. A slot operand reads the slot when *its* instruction runs,
-    /// while a load read it when the load ran, and those agree only if nothing wrote the slot in
-    /// between — so the rewrite happens only for a value used exactly once, in the same block, with
-    /// nothing that could write a slot between the two. Everything else keeps its load.
+    /// A load takes a snapshot. Its consumers can read a slot directly only if all of them run
+    /// before a possible write, in the same block. Multiple uses are restricted to numeric values.
     pub fn promote_slot_reads(function: &mut BytecodeFunction) -> i32 {
         let allocas = Self::slot_of_register(function);
         let uses = Self::count_register_uses(function);
@@ -495,10 +595,12 @@ impl Optimise {
             while i < block.instructions.len() {
                 let load = &block.instructions[i];
 
+                let mut remaining = uses.get(&load.result).copied().unwrap_or(0);
                 let slot = if load.op != Op::Load
                     || !load.has_result()
                     || load.result_is_slot
-                    || uses.get(&load.result).copied().unwrap_or(0) != 1
+                    || remaining == 0
+                    || (remaining > 1 && !load.r#type.is_numeric())
                     || load.operands.len() != 1
                     || load.operands[0].kind() != OperandKind::Register
                 {
@@ -512,33 +614,33 @@ impl Optimise {
                     continue;
                 };
 
-                // Where it is used, and whether anything between could have written the slot.
+                // A previous pass may already have folded a store into an arithmetic result.
                 let result = load.result;
-                let mut at: Option<usize> = None;
-                for j in (i + 1)..block.instructions.len() {
-                    let later = &block.instructions[j];
-                    if later.operands.iter().any(|o| o.kind() == OperandKind::Register && o.index() == result) {
-                        at = Some(j);
-                        break;
+                let mut last = i;
+                while remaining > 0 && last + 1 < block.instructions.len() {
+                    last += 1;
+                    let later = &block.instructions[last];
+                    for input in &later.operands {
+                        if input.kind() == OperandKind::Register && input.index() == result {
+                            remaining -= 1;
+                        }
                     }
-
-                    if Self::writes(later.op) {
+                    if (later.result_is_slot && later.result == slot) || Self::writes(later.op) {
                         break;
                     }
                 }
-
-                let Some(at) = at else {
+                if remaining != 0 {
                     i += 1;
                     continue;
-                };
+                }
 
                 let width = load.r#type.width();
                 let operand = BytecodeOperand::slot(slot, if width == 0 { 8 } else { width }, load.r#type.is_float());
-
-                let user = &mut block.instructions[at];
-                for k in 0..user.operands.len() {
-                    if user.operands[k].kind() == OperandKind::Register && user.operands[k].index() == result {
-                        user.operands[k] = operand.clone();
+                for user in &mut block.instructions[i + 1..=last] {
+                    for input in &mut user.operands {
+                        if input.kind() == OperandKind::Register && input.index() == result {
+                            *input = operand.clone();
+                        }
                     }
                 }
 
@@ -653,9 +755,7 @@ impl Optimise {
                 let compare = &block.instructions[at];
                 if compare.operands.iter().any(|o| o.kind() == OperandKind::Slot)
                     && block.instructions[at + 1..count - 1].iter().any(|ip| {
-                        ip.result_is_slot
-                            || Self::writes(ip.op)
-                            || matches!(ip.op, Op::DynamicCall | Op::DynamicInvoke | Op::IteratorClose)
+                        ip.result_is_slot || Self::writes(ip.op)
                     })
                 {
                     continue;
@@ -751,22 +851,7 @@ impl Optimise {
     /// may write through a reference the caller handed it, and a slot write because a slot operand is
     /// read where it appears rather than where the load was.
     fn writes(op: Op) -> bool {
-        matches!(
-            op,
-            Op::Store
-                | Op::StructStore
-                | Op::FieldStore
-                | Op::StaticStore
-                | Op::ArrayStore
-                | Op::Call
-                | Op::CallVirt
-                | Op::CallIface
-                | Op::Invoke
-                | Op::CallDelegate
-                | Op::New
-                | Op::DynamicSet
-                | Op::DynamicIndexSet
-        )
+        Ops::may_call(op) || matches!(op, Op::Store | Op::StructStore | Op::FieldStore | Op::StaticStore | Op::ArrayStore | Op::New)
     }
 
     /// Which of the three tables a load's answer belongs in: loads of a type's own storage, of an
@@ -918,7 +1003,7 @@ impl Optimise {
         mentions
     }
 
-    fn rewrite(function: &mut BytecodeFunction, replacements: &HashMap<i32, BytecodeOperand>) -> i32 {
+    pub(super) fn rewrite(function: &mut BytecodeFunction, replacements: &HashMap<i32, BytecodeOperand>) -> i32 {
         if replacements.is_empty() {
             return 0;
         }
@@ -941,32 +1026,22 @@ impl Optimise {
     }
 
     /// Deletes the instructions that defined registers nothing reads any more.
-    fn drop_unread(function: &mut BytecodeFunction, candidates: Vec<i32>) -> i32 {
-        let dead: HashSet<i32> = candidates.into_iter().collect();
-        if dead.is_empty() {
+    fn drop_unread(function: &mut BytecodeFunction, candidates: HashSet<i32>) -> i32 {
+        if candidates.is_empty() {
             return 0;
         }
-
         let uses = Self::count_register_uses(function);
-        let mut changed = 0;
+        Self::remove_definitions(function, |result| candidates.contains(&result) && !uses.contains_key(&result))
+    }
 
+    fn remove_definitions(function: &mut BytecodeFunction, remove: impl Fn(i32) -> bool) -> i32 {
+        let mut changed = 0;
         for block in &function.blocks {
             let mut block = block.borrow_mut();
-            let mut i = block.instructions.len();
-            while i > 0 {
-                i -= 1;
-                let instruction = &block.instructions[i];
-                if instruction.has_result()
-                    && !instruction.result_is_slot
-                    && dead.contains(&instruction.result)
-                    && uses.get(&instruction.result).copied().unwrap_or(0) == 0
-                {
-                    block.instructions.remove(i);
-                    changed += 1;
-                }
-            }
+            let before = block.instructions.len();
+            block.instructions.retain(|ip| !ip.has_result() || ip.result_is_slot || !remove(ip.result));
+            changed += (before - block.instructions.len()) as i32;
         }
-
         changed
     }
 

@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use super::bytecode_instruction::{BytecodeFunction, BytecodeInstruction, BytecodeModule, BytecodeOperand, FunctionRef, OperandKind};
 use super::bytecode_type::{BytecodeType, BytecodeTypeKind};
+use super::function_specialization::FunctionSpecialization;
 use super::op::Op;
 use super::optimise::Optimise;
 use crate::forge::forge_library::ForgeLibrary;
@@ -93,6 +94,7 @@ impl Inline {
         }
 
         let mut plans: HashMap<FunctionRef, Option<Rc<Plan>>> = HashMap::new();
+        let mut specialized = FunctionSpecialization::new();
         let mut inlined = 0;
         for caller in &module.functions {
             let mut changed = false;
@@ -120,12 +122,12 @@ impl Inline {
                         .clone();
 
                     let call = block.borrow().instructions[i].clone();
-                    let body = match plan {
-                        Some(plan) if call.operands.len() == callee.borrow().parameter_types.len() => {
-                            Self::expand(&plan, &call, caller)
-                        }
-                        _ => None,
-                    };
+                    if call.operands.len() != callee.borrow().parameter_types.len() {
+                        i += 1;
+                        continue;
+                    }
+                    let plan = plan.or_else(|| specialized.try_plan(&callee, &call));
+                    let body = plan.and_then(|plan| Self::expand(&plan, &call, caller));
 
                     let Some(body) = body else {
                         i += 1;
@@ -146,13 +148,14 @@ impl Inline {
                 // Plans are made from the callee's instructions. Optimising this body may replace
                 // producers and rewrite their users, so a plan made before those edits is stale.
                 plans.remove(caller);
+                specialized.invalidate(caller);
             }
         }
 
         inlined
     }
 
-    fn plan_for(callee: &BytecodeFunction) -> Option<Plan> {
+    pub(super) fn plan_for(callee: &BytecodeFunction) -> Option<Plan> {
         if callee.blocks.len() != 1 {
             return None;
         }
@@ -465,11 +468,17 @@ impl Inline {
 // What a callee is made of, when it can be copied: its instructions, the locals that only hold a
 // parameter (by slot and by register, to which parameter), what it returns, whether its last instruction
 // can write the call's result itself, and its parameters' types
-struct Plan {
+pub(super) struct Plan {
     body: Vec<BytecodeInstruction>,
     parameter_slots: HashMap<i32, i32>,
     parameter_registers: HashMap<i32, i32>,
     returned: Option<BytecodeOperand>,
     direct_return: bool,
     parameter_types: Vec<BytecodeType>,
+}
+
+impl Plan {
+    pub(super) fn cost(&self) -> usize {
+        self.body.len() + usize::from(!self.direct_return)
+    }
 }

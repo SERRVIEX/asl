@@ -97,7 +97,7 @@ public sealed partial class Binder
 
                 // `text.padStart(3, "0")`: what a string has beyond its own methods is System.Texts's, called with the
                 // string first
-                if (candidates.Count == 0 && ReferenceEquals(receiver.Type, _types.String) && LibraryMethods("Texts", name) is { Count: > 0 } texts)
+                else if (candidates.Count == 0 && ReferenceEquals(receiver.Type, _types.String) && LibraryMethods("Texts", name) is { Count: > 0 } texts)
                 {
                     candidates.AddRange(texts);
                     array = receiver;
@@ -106,7 +106,7 @@ public sealed partial class Binder
                 }
 
                 // `typeof(Mob).getFields()`: reflection is System.Types's, called with the type first
-                if (candidates.Count == 0 && receiver.Type is AggregateType { Definition: { IsBuiltIn: true, Name: Builtins.TypeHandleName } }
+                else if (candidates.Count == 0 && receiver.Type is AggregateType { Definition: { IsBuiltIn: true, Name: Builtins.TypeHandleName } }
                     && LibraryMethods("Types", name) is { Count: > 0 } reflection)
                 {
                     candidates.AddRange(reflection);

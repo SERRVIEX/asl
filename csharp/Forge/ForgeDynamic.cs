@@ -261,6 +261,7 @@ internal static unsafe class ForgeDynamic
     // winning (where the first had it); a part that is no object (null) gives none
     public static ForgeInstruction* Spread(ForgeInstruction* ip, ulong* f)
     {
+        ForgeJSONObjects.CollectShapesIfNeeded(f);
         var parts = (ulong*)f[ip->B];
         if (parts != null && !IsList(parts)) return NotAList(ip, f);
         var fields = new List<(string Name, ASLType Type, ulong Word)>();

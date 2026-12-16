@@ -413,6 +413,13 @@ impl Ops {
         TABLE[op as usize].is_terminator
     }
 
+    /// Whether an instruction can run user code, including implicit callbacks.
+    pub(crate) fn may_call(op: Op) -> bool {
+        matches!(op, Op::Call | Op::CallVirt | Op::CallIface | Op::CallDelegate | Op::Invoke
+            | Op::IteratorClose | Op::DynamicCall | Op::DynamicInvoke | Op::DynamicGet | Op::DynamicSet
+            | Op::DynamicIndexGet | Op::DynamicIndexSet | Op::DynamicBinary | Op::ObjectSpread | Op::StringOf)
+    }
+
     /// Whether the result is a `bool` while the instruction's type names what it compared.
     ///
     /// Anything reasoning about the type of a RESULT has to ask this first, or it reads a comparison

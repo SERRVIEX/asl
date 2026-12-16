@@ -1,6 +1,5 @@
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using ASL;
 using ASL.Semantics;
 using ASL.Syntax;
 
@@ -119,7 +118,7 @@ internal static partial class Program
         // ---- markup ----
         if (start > 0 && text[start - 1] == '<' && (start < 2 || !Analysis.IsWord(text[start - 2])))
         {
-            Components(analysis, path, text, items, prefix);
+            Components(analysis, text, items, prefix);
             return items.Result(true);
         }
         if (Props.TagBefore(text, start) is { } tag && !InsideBraces(text, tag.Start, start))
@@ -190,7 +189,7 @@ internal static partial class Program
         // ---- everything in scope ----
         Scope(analysis, path, text, offset, items);
         foreach (TypeSymbol type in Types(analysis)) items.Symbol(type, import: TypeImport(text, type));
-        if (prefix.Length > 0) Library(analysis, path, text, items, prefix);
+        if (prefix.Length > 0) Library(analysis, text, items, prefix);
         foreach (string module in AllModules(analysis).Select(m => m.Split('.')[0]).Where(m => m.Length > 0).Distinct()) items.Add(module, 9, "module", null);
         foreach (string keyword in Keywords.Where(k => !SnippetKeywords.Contains(k))) items.Add(keyword, 14, "keyword", null);
         foreach ((string label, string body, string detail) in Snippets.Where(s => !SnippetKeywords.Contains(s.Label))) items.Add(label, 15, detail, null, insert: body, snippet: true);
@@ -269,7 +268,7 @@ internal static partial class Program
     }
 
     // The library's functions and values not in scope yet: chosen, the import is added
-    private static void Library(Analysis analysis, string path, string text, Items items, string prefix)
+    private static void Library(Analysis analysis, string text, Items items, string prefix)
     {
         foreach ((string module, Symbol symbol) in LibraryNames(analysis))
         {
@@ -279,7 +278,7 @@ internal static partial class Program
     }
 
     // Components: functions that make a Tag, in scope or imported as chosen
-    private static void Components(Analysis analysis, string path, string text, Items items, string prefix)
+    private static void Components(Analysis analysis, string text, Items items, string prefix)
     {
         foreach (Reference r in analysis.References.Where(r => r.Symbol is MethodSymbol m && IsComponent(m)).DistinctBy(r => r.Symbol))
             items.Symbol(r.Symbol, sort: "0");

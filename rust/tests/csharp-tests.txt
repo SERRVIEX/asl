@@ -3,11 +3,11 @@ ASL.Tests.Unit.ASLApiTests.CamelCaseEntriesGiveTheirAnswer(name: "loose_main", e
 ASL.Tests.Unit.ASLApiTests.CamelCaseEntriesGiveTheirAnswer(name: "generated_main_avoids_user_names", expected: "15", source: "function main(): int { return 7; } const main1 = 8"···)
 ASL.Tests.Unit.ASLApiTests.UppercaseMainHasNoSpecialEntryMeaning
 ASL.Tests.Unit.ASLApiTests.GeneratedEntryDoesNotHideAModulesMain
-ASL.Tests.Unit.ASLApiTests.RunAndCallTakeAndGiveBackPlainHostValues(engine: "forge")
-ASL.Tests.Unit.ASLApiTests.TheScriptsObjectsAreReachedByName(engine: "forge")
-ASL.Tests.Unit.ASLApiTests.AClosureTheScriptHandsBackIsCalledFromTheHost(engine: "forge")
-ASL.Tests.Unit.ASLApiTests.HostFunctionsAreBoundAndCanCallBackIntoTheScript(engine: "forge")
-ASL.Tests.Unit.ASLApiTests.WhatTheScriptThrowsArrivesAsAnASLException(engine: "forge")
+ASL.Tests.Unit.ASLApiTests.RunAndCallTakeAndGiveBackPlainHostValues
+ASL.Tests.Unit.ASLApiTests.TheScriptsObjectsAreReachedByName
+ASL.Tests.Unit.ASLApiTests.AClosureTheScriptHandsBackIsCalledFromTheHost
+ASL.Tests.Unit.ASLApiTests.HostFunctionsAreBoundAndCanCallBackIntoTheScript
+ASL.Tests.Unit.ASLApiTests.WhatTheScriptThrowsArrivesAsAnASLException
 ASL.Tests.Unit.ASLApiTests.AScriptThatDoesNotCompileSaysWhere
 ASL.Tests.Unit.ASLApiTests.AsyncFunctionsStopAtAwaitAndGoOnWhenThePromiseSettles
 ASL.Tests.Unit.ASLApiTests.ARejectedPromiseThrowsWhereTheHostWaitsForIt
@@ -59,7 +59,7 @@ ASL.Tests.Unit.ASLApiTests.AnonymousFunctionsShareTheVariablesTheyUse
 ASL.Tests.Unit.ASLApiTests.AMemberNotThereIsNull
 ASL.Tests.Unit.ASLApiTests.LetAndConstInferTheirTypes
 ASL.Tests.Unit.ASLApiTests.ConstsAreNeverWrittenAndLetNeedsAType(body: "const x = 1; x = 2;", error: "'x' is a const and cannot be assigned")
-ASL.Tests.Unit.ASLApiTests.ConstsAreNeverWrittenAndLetNeedsAType(body: "const x = 1; x = 2;", error: "'x' is a const and cannot be assigned")
+ASL.Tests.Unit.ASLApiTests.ConstsAreNeverWrittenAndLetNeedsAType(body: "let x;", error: "'x' has no type and no value")
 ASL.Tests.Unit.ASLApiTests.ObjectLiteralsMakeShapes
 ASL.Tests.Unit.ASLApiTests.AShapeIsCheckedFieldByField(body: "let a: Card = { titel: \"x\", price: 1 };", error: "'Card' has no field 'titel'")
 ASL.Tests.Unit.ASLApiTests.AShapeIsCheckedFieldByField(body: "let b: Card = { title: \"y\" };", error: "'Card' needs 'price'")
@@ -167,9 +167,30 @@ ASL.Tests.Unit.ASLXTextDecodingTests.AnAsciiPrefixDoesNotHideInvalidTrailingEnco
 ASL.Tests.Unit.ASLXTextDecodingTests.AnAsciiPrefixDoesNotHideInvalidTrailingEncoding(bytes: [237, 160, 128, 237, 176, ···])
 ASL.Tests.Unit.BindingTests.TheStandardLibraryBindsOnItsOwn
 ASL.Tests.Unit.BindingTests.EveryExampleBindsAgainstTheLibrary
+ASL.Tests.Unit.BranchShortcutTests.NestedJoinsReachTheSharedBodyDirectly
+ASL.Tests.Unit.BranchShortcutTests.CyclicJumpsKeepTheirBackEdge
+ASL.Tests.Unit.BranchShortcutTests.ContinueAndUnwindBothRunFinally
 ASL.Tests.Unit.CompilationReleaseTests.ReleasedSyntaxDoesNotRetainFieldOrBoundClosureTrees
 ASL.Tests.Unit.CompilationReleaseTests.ANewScriptStillUsesReleasedLibraryInitializersClosuresAndDefaults
 ASL.Tests.Unit.CompilationReleaseTests.ReleasingOwnCompilationPreservesTheSharedLibraryBodies
+ASL.Tests.Unit.ConstantPropagationTests.EqualInputsLeaveOnePath(expected: "128", example: "Join")
+ASL.Tests.Unit.ConstantPropagationTests.EqualInputsLeaveOnePath(expected: "44", example: "Switch")
+ASL.Tests.Unit.ConstantPropagationTests.ChangingFactsAndValueWidths(expected: "17", source: "function read(flag: bool): int\n{\n    let value ="···)
+ASL.Tests.Unit.ConstantPropagationTests.ChangingFactsAndValueWidths(expected: "304", source: "function work(n: int): int\n{\n    let total = 0;\"···)
+ASL.Tests.Unit.ConstantPropagationTests.ChangingFactsAndValueWidths(expected: "33", source: "function choose(x: int): int\n{\n    const n = -7;"···)
+ASL.Tests.Unit.ConstantPropagationTests.ChangingFactsAndValueWidths(expected: "9", source: "function set(ref x: int): void { x = 9; }\nfunctio"···)
+ASL.Tests.Unit.ConstantPropagationTests.ChangingFactsAndValueWidths(expected: "4294967297", source: "function large(flag: bool): long\n{\n    let value"···)
+ASL.Tests.Unit.ConstantPropagationTests.ChangingFactsAndValueWidths(expected: "3", source: "function sign(flag: bool): int\n{\n    let value ="···)
+ASL.Tests.Unit.ConstantPropagationTests.ChangingFactsAndValueWidths(expected: "16", source: "function read(x: int): int\n{\n    let value = 3;\"···)
+ASL.Tests.Unit.DeadCodeTests.DeadArithmeticIncludesOverwrittenStoresAndUnusedRecurrences
+ASL.Tests.Unit.DeadCodeTests.PromotedWriteCanDieBeforeAnotherWriteButKeepsItsInputsWhenRead
+ASL.Tests.Unit.DeadCodeTests.PathsAliasesAndObservableEffectsSurvive(expected: "24", source: "function adjust(x: int, up: bool): int\n{\n    let"···)
+ASL.Tests.Unit.DeadCodeTests.PathsAliasesAndObservableEffectsSurvive(expected: "28", source: "function sum(n: int): int\n{\n    let total = 4;\n"···)
+ASL.Tests.Unit.DeadCodeTests.PathsAliasesAndObservableEffectsSurvive(expected: "12", source: "function capture(ref value: int): int { return val"···)
+ASL.Tests.Unit.DeadCodeTests.PathsAliasesAndObservableEffectsSurvive(expected: "11", source: "let calls = 0;\nfunction tick(): int { calls++; re"···)
+ASL.Tests.Unit.DeadCodeTests.PathsAliasesAndObservableEffectsSurvive(expected: "17", source: "function divide(x: int, divisor: int): int\n{\n   "···)
+ASL.Tests.Unit.DeadCodeTests.PathsAliasesAndObservableEffectsSurvive(expected: "21", source: "function read(i: int): int\n{\n    const values = "···)
+ASL.Tests.Unit.DeadCodeTests.PathsAliasesAndObservableEffectsSurvive(expected: "43", source: "function run(n: int): int\n{\n    let value = 1;\n"···)
 ASL.Tests.Unit.DeclarationTests.TypesAndTheirMembersAreDeclared
 ASL.Tests.Unit.DeclarationTests.ATypeCanBeUsedBeforeItIsDeclared
 ASL.Tests.Unit.DeclarationTests.BasesAndInterfacesResolveWhicheverOrderTheyWereDeclaredIn
@@ -354,6 +375,20 @@ ASL.Tests.Unit.ForgeHostTests.HostCallsPromisesAndHandlesPrintWhatTheyShould
 ASL.Tests.Unit.ForgeInstructionTests.TargetsHaveIndependentStorageAndSupportBothDirectionsSelfAndNull
 ASL.Tests.Unit.ForgeInstructionTests.FinalizedCodePreservesLoopsInvokeContinuationsAndExceptionTargets(image: False)
 ASL.Tests.Unit.ForgeInstructionTests.FinalizedCodePreservesLoopsInvokeContinuationsAndExceptionTargets(image: True)
+ASL.Tests.Unit.ForgeJsonLifetimeTests.TransientTypesAreReclaimedWhileTheScriptIsLive
+ASL.Tests.Unit.ForgeJsonLifetimeTests.ASecondScriptKeepsItsNestedLayoutsAfterUnloadAndReuse
+ASL.Tests.Unit.ForgeJsonLifetimeTests.AHostCollectionPreservesDistinctLayoutsInTheSuspendedFrame
+ASL.Tests.Unit.ForgeJsonRoundTripTests.HostTextKeepsCodePoints
+ASL.Tests.Unit.ForgeJsonRoundTripTests.PreservesValuesAndErrors(expected: "{\"a\":1,\"b\":2}", source: "const x = { a: 1, b: 2 };\nconst pretty = JSON.str"···)
+ASL.Tests.Unit.ForgeJsonRoundTripTests.PreservesValuesAndErrors(expected: "1:4:9:8", source: "const rows = JSON.parse(\"[{\\\"a\\\":1,\\\"b\\\":"···)
+ASL.Tests.Unit.ForgeJsonRoundTripTests.PreservesValuesAndErrors(expected: "32:101:17:99:0:31", source: "let up = \"\";\nlet down = \"\";\nfor (let i = 0; "···)
+ASL.Tests.Unit.ForgeJsonRoundTripTests.PreservesValuesAndErrors(expected: "0,0.125,1e-10,1e+30,1.25,null", source: "const words = JSON.parse(\"[-0.0,0.125,1e-10,1e30,"···)
+ASL.Tests.Unit.ForgeJsonRoundTripTests.PreservesValuesAndErrors(expected: "-9223372036854775808", source: "return JSON.stringify(-9223372036854775807L - 1L);")
+ASL.Tests.Unit.ForgeJsonRoundTripTests.PreservesValuesAndErrors(expected: "true:512", source: "let text = \"\";\nfor (let i = 0; i < 64; i++) tex"···)
+ASL.Tests.Unit.ForgeJsonRoundTripTests.PreservesValuesAndErrors(expected: "[[],[1,2],[1,2]]", source: "import { List } from System.Collections;\nconst em"···)
+ASL.Tests.Unit.ForgeJsonRoundTripTests.PreservesValuesAndErrors(expected: "Converting circular structure to JSON", source: "import { Exception } from System;\nconst value: an"···)
+ASL.Tests.Unit.ForgeJsonRoundTripTests.PreservesValuesAndErrors(expected: "Unexpected token 'f' in JSON at position 6", source: "import { Exception } from System;\ntry { return JS"···)
+ASL.Tests.Unit.ForgeLoopCompactionTests.FusedLoopHasNoDuplicateBranchAndStillCancels
 ASL.Tests.Unit.ForgeOwnerStorageTests.AccountingStaysIndependentAcrossOwnerPages
 ASL.Tests.Unit.ForgeOwnerStorageTests.CancellationCrossesPagesForBothTheCallerAndCallee
 ASL.Tests.Unit.ForgeOwnerStorageTests.AReusedOwnerHasFreshLimitsAccountingAndCancellation
@@ -363,6 +398,7 @@ ASL.Tests.Unit.ForgeStringJoinTests.StringJoinsAllocateOnlyTheTwoResultsPerItera
 ASL.Tests.Unit.ForgeStringJoinTests.StringJoinsAllocateOnlyTheTwoResultsPerIteration(image: True)
 ASL.Tests.Unit.ForgeStringJoinTests.StringJoinsPreserveOrderAcrossTheOperandLimit(image: False)
 ASL.Tests.Unit.ForgeStringJoinTests.StringJoinsPreserveOrderAcrossTheOperandLimit(image: True)
+ASL.Tests.Unit.ForgeSwitchTests.SparseAndDenseTablesDispatchAtLongLimits
 ASL.Tests.Unit.ForgeTests.IntegersGiveTheRecordedAnswer(name: "F.N.wrap")
 ASL.Tests.Unit.ForgeTests.IntegersGiveTheRecordedAnswer(name: "F.N.wide")
 ASL.Tests.Unit.ForgeTests.IntegersGiveTheRecordedAnswer(name: "F.N.bytes")
@@ -386,6 +422,23 @@ ASL.Tests.Unit.ForgeTests.StringsGiveTheRecordedAnswer
 ASL.Tests.Unit.ForgeTests.StaticsGiveTheRecordedAnswerAndLast
 ASL.Tests.Unit.ForgeTests.ExceptionsGiveTheRecordedAnswer
 ASL.Tests.Unit.ForgeTests.JsonRunsOnForge
+ASL.Tests.Unit.FunctionSpecializationTests.SpecializeConstantArguments(expected: "26", source: "function select(kind: int, price: int): int\n{\n  "···)
+ASL.Tests.Unit.FunctionSpecializationTests.SpecializeConstantArguments(expected: "24", source: "function select(negative: bool, value: int): int\n"···)
+ASL.Tests.Unit.FunctionSpecializationTests.SpecializeConstantArguments(expected: "14", source: "function select(sign: double, x: int): int\n{\n   "···)
+ASL.Tests.Unit.FunctionSpecializationTests.SpecializeConstantArguments(expected: "7", source: "function select(scale: float, x: float): float\n{\"···)
+ASL.Tests.Unit.FunctionSpecializationTests.SpecializeConstantArguments(expected: "9", source: "enum Mode { Once = 1, Twice = 2 }\nfunction select"···)
+ASL.Tests.Unit.FunctionSpecializationTests.SpecializeConstantArguments(expected: "4294967300", source: "function select(high: bool, value: long): long\n{\"···)
+ASL.Tests.Unit.FunctionSpecializationTests.SpecializeConstantArguments(expected: "39", source: "class Prices\n{\n    public static function select"···)
+ASL.Tests.Unit.FunctionSpecializationTests.SpecializeConstantArguments(expected: "22", source: "function select(x: int, isSmall: bool): int\n{\n  "···)
+ASL.Tests.Unit.FunctionSpecializationTests.BoundVariantsAndKeepTheNamedEntry(expected: "7", source: "function select(mode: int, x: int): int\n{\n    if"···)
+ASL.Tests.Unit.FunctionSpecializationTests.KeepEvaluationOrderFaultsAndDispatch(expected: "35", source: "function select(first: bool, x: int, y: int): int "···)
+ASL.Tests.Unit.FunctionSpecializationTests.KeepEvaluationOrderFaultsAndDispatch(expected: "25", source: "function divide(use: bool, n: int): int\n{\n    if"···)
+ASL.Tests.Unit.FunctionSpecializationTests.KeepEvaluationOrderFaultsAndDispatch(expected: "15", source: "function bump(change: bool, ref x: int): int\n{\n "···)
+ASL.Tests.Unit.FunctionSpecializationTests.KeepEvaluationOrderFaultsAndDispatch(expected: "63", source: "class World { public static ticks = 0; }\nfunction"···)
+ASL.Tests.Unit.FunctionSpecializationTests.KeepEvaluationOrderFaultsAndDispatch(expected: "10", source: "function sum(n: int): int\n{\n    if (n == 0) retu"···)
+ASL.Tests.Unit.FunctionSpecializationTests.KeepEvaluationOrderFaultsAndDispatch(expected: "13", source: "class Base\n{\n    public virtual function read(fl"···)
+ASL.Tests.Unit.FunctionSpecializationTests.KeepEvaluationOrderFaultsAndDispatch(expected: "12", source: "function select<T>(flag: bool, x: T, y: T): T { if"···)
+ASL.Tests.Unit.FunctionSpecializationTests.KeepEvaluationOrderFaultsAndDispatch(expected: "66", source: "function select(flag: bool, x: int): int\n{\n    i"···)
 ASL.Tests.Unit.GcStressTests.EveryCaseGivesItsAnswerWhileTheCollectorRunsConstantly(area: "functions", name: "r05_extern_function_values_in_coalescing_expressio"···)
 ASL.Tests.Unit.GcStressTests.EveryCaseGivesItsAnswerWhileTheCollectorRunsConstantly(area: "functions", name: "r01_any_prefers_a_value_over_an_updater")
 ASL.Tests.Unit.GcStressTests.EveryCaseGivesItsAnswerWhileTheCollectorRunsConstantly(area: "functions", name: "r02_overloads_check_typed_arrow_results")
@@ -944,6 +997,8 @@ ASL.Tests.Unit.GeneratorTests.ASmallMethodReadsAsExpected
 ASL.Tests.Unit.GeneratorTests.TheStandardLibraryGenerates
 ASL.Tests.Unit.GeneratorTests.EveryBlockEndsInExactlyOneTerminator
 ASL.Tests.Unit.GeneratorTests.NoInstructionReadsARegisterNothingDefined
+ASL.Tests.Unit.HostBindingTests.RebindingAnActiveSiteAffectsItsNextCall
+ASL.Tests.Unit.HostBindingTests.HostArgumentsRemainIndependent
 ASL.Tests.Unit.HostingTests.EveryKindOfResultComesBackAsItsHostType
 ASL.Tests.Unit.HostingTests.CallOfTGivesTheDefaultWhenTheResultIsNotOne
 ASL.Tests.Unit.HostingTests.ArgumentsAreCheckedAgainstWhatTheScriptDeclares
@@ -959,6 +1014,39 @@ ASL.Tests.Unit.HostingTests.WhatTheHostThrowsIsCaughtInTheScript
 ASL.Tests.Unit.HostingTests.TheHostsOwnTypesAreUsedThroughTheirRegistrations
 ASL.Tests.Unit.HostingTests.OutputSourcesAndPromisesReachTheHost
 ASL.Tests.Unit.HostingTests.ADisposedScriptSaysSo
+ASL.Tests.Unit.JumpThreadingTests.BypassKnownTests(expected: "2111", source: "function probe(x: int, flag: bool): int\n{\n    le"···)
+ASL.Tests.Unit.JumpThreadingTests.BypassKnownTests(expected: "2111", source: "function probe(x: int, flag: bool): int\n{\n    le"···)
+ASL.Tests.Unit.JumpThreadingTests.BypassKnownTests(expected: "203", source: "function probe(x: int, flag: bool): int\n{\n    le"···)
+ASL.Tests.Unit.JumpThreadingTests.BypassKnownTests(expected: "2111", source: "function probe(x: int, flag: bool): int\n{\n    le"···)
+ASL.Tests.Unit.JumpThreadingTests.BypassKnownTests(expected: "2111", source: "function probe(x: int, flag: bool): int\n{\n    le"···)
+ASL.Tests.Unit.JumpThreadingTests.SharedSwitchLabelsTakeDifferentEdges
+ASL.Tests.Unit.JumpThreadingTests.BypassRepeatedPredicate(expected: "63", source: "function probe(flag: bool, score: int): int\n{\n  "···)
+ASL.Tests.Unit.JumpThreadingTests.BypassRepeatedPredicate(expected: "62", source: "function probe(key: int, score: int): int\n{\n    "···)
+ASL.Tests.Unit.JumpThreadingTests.PreserveRequiredWork(expected: "211", source: "function probe(x: int, y: int): int\n{\n    let z "···)
+ASL.Tests.Unit.JumpThreadingTests.PreserveRequiredWork(expected: "211", source: "function probe(x: double, y: int): int\n{\n    let"···)
+ASL.Tests.Unit.JumpThreadingTests.PreserveRequiredWork(expected: "147", source: "function probe(x: int, flag: bool): int\n{\n    le"···)
+ASL.Tests.Unit.JumpThreadingTests.PreserveRequiredWork(expected: "19", source: "function probe(x: int, flag: bool): int\n{\n    le"···)
+ASL.Tests.Unit.JumpThreadingTests.PreserveRequiredWork(expected: "37", source: "function change(ref value: int): void { value += 1"···)
+ASL.Tests.Unit.JumpThreadingTests.PreserveRequiredWork(expected: "102", source: "function probe(flag: bool): int\n{\n    let key = "···)
+ASL.Tests.Unit.JumpThreadingTests.PreserveRequiredWork(expected: "3723", source: "function probe(flag: bool): int\n{\n    let level "···)
+ASL.Tests.Unit.JumpThreadingTests.PreserveRequiredWork(expected: "21", source: "function probe(flag: bool): int\n{\n    let key = "···)
+ASL.Tests.Unit.JumpThreadingTests.PreserveRequiredWork(expected: "357", source: "function probe(x: int): int\n{\n    if (x == 3 || "···)
+ASL.Tests.Unit.JumpThreadingTests.PreserveRequiredWork(expected: "101", source: "function probe(flag: bool): int\n{\n    let key = "···)
+ASL.Tests.Unit.KnownBitsTests.PartialIntegerFactsProveConstantReturns(expected: "9", source: "function probe(flags: int): int\n{\n    if ((flags"···)
+ASL.Tests.Unit.KnownBitsTests.PartialIntegerFactsProveConstantReturns(expected: "42", source: "function probe(x: int): int { return (x ^ x) + (x "···)
+ASL.Tests.Unit.KnownBitsTests.PartialIntegerFactsProveConstantReturns(expected: "4", source: "function probe(x: int): int { return ((x * 8 + 5) "···)
+ASL.Tests.Unit.KnownBitsTests.PartialIntegerFactsProveConstantReturns(expected: "5", source: "function probe(x: int): int\n{\n    const positive"···)
+ASL.Tests.Unit.KnownBitsTests.PartialIntegerFactsProveConstantReturns(expected: "1", source: "function probe(x: long): long { return ((x | 42949"···)
+ASL.Tests.Unit.KnownBitsTests.PartialIntegerFactsProveConstantReturns(expected: "6", source: "function probe(x: int, count: int): int { return ("···)
+ASL.Tests.Unit.KnownBitsTests.PartialIntegerFactsProveConstantReturns(expected: "21", source: "function probe(x: int): int\n{\n    if ((x & 127) "···)
+ASL.Tests.Unit.KnownBitsTests.PartialIntegerFactsProveConstantReturns(expected: "4", source: "function probe(x: int): int { return ~((x | 4) ^ 5"···)
+ASL.Tests.Unit.KnownBitsTests.UnknownBitsAndObservableOperandsSurvive(expected: "78", source: "function carry(x: int): int\n{\n    const sum = (x"···)
+ASL.Tests.Unit.KnownBitsTests.UnknownBitsAndObservableOperandsSurvive(expected: "62", source: "function borrow(x: int): int { return (x & 31) - 1"···)
+ASL.Tests.Unit.KnownBitsTests.UnknownBitsAndObservableOperandsSurvive(expected: "12", source: "function sign(x: int): int { return (x >>> 32) < 0"···)
+ASL.Tests.Unit.KnownBitsTests.UnknownBitsAndObservableOperandsSurvive(expected: "1", source: "function high(x: long): long { return (x & 4294967"···)
+ASL.Tests.Unit.KnownBitsTests.UnknownBitsAndObservableOperandsSurvive(expected: "1", source: "let visits = 0;\nfunction read(): int { visits++; "···)
+ASL.Tests.Unit.KnownBitsTests.UnknownBitsAndObservableOperandsSurvive(expected: "94", source: "function divide(n: int): int\n{\n    try { return "···)
+ASL.Tests.Unit.KnownBitsTests.UnknownBitsAndObservableOperandsSurvive(expected: "4", source: "function compare(x: double): int { return x == x ?"···)
 ASL.Tests.Unit.LexerTests.EveryStreamEndsWithExactlyOneEndOfFile
 ASL.Tests.Unit.LexerTests.KeywordsAndIdentifiersAreTold_Apart
 ASL.Tests.Unit.LexerTests.PunctuationTakesTheLongestMatch
@@ -1004,6 +1092,7 @@ ASL.Tests.Unit.LimitTests.ALoopThatNeverEndsIsStoppedByTheTimeLimit
 ASL.Tests.Unit.LimitTests.TheStopIsOnTimeWhateverTheCountdownHeldBefore
 ASL.Tests.Unit.LimitTests.ALoopOverASlowHostFunctionIsStoppedOnTime
 ASL.Tests.Unit.LimitTests.TimeTheHostExcusesIsNotCountedButTheScriptsOwnLoopStillIs
+ASL.Tests.Unit.LimitTests.TheGarbageCollectorsPausesAreNotTheScriptsTime
 ASL.Tests.Unit.LimitTests.ANewTimeLimitCountsFromTheNextCallOn
 ASL.Tests.Unit.LimitTests.AStopOfACallTheHostGaveObjectsToIsTheStop
 ASL.Tests.Unit.LimitTests.RecursionThatTakesForeverIsStoppedToo
@@ -1013,7 +1102,8 @@ ASL.Tests.Unit.LimitTests.WithNoTimeLimitALongCallRunsToItsEnd
 ASL.Tests.Unit.LimitTests.AScriptHoldingTooMuchIsStoppedAndItsMemoryComesBack
 ASL.Tests.Unit.LimitTests.GarbageDoesNotCountOnlyWhatIsHeld
 ASL.Tests.Unit.LimitTests.AllScriptsTogetherStayUnderTheRuntimeLimit
-ASL.Tests.Unit.LimitTests.TheRuntimeLimitNeverGoesAboveOneGigabyte
+ASL.Tests.Unit.LimitTests.TheRuntimeLimitIsOneGigabyteUntilSetAndNeverAboveSixtyFour
+ASL.Tests.Unit.LimitTests.AScriptSaysTheMemoryItHolds
 ASL.Tests.Unit.LoopAndInlineOptimisationTests.CheckedArraySwapsInlineAndStillSwapAliasedIndices
 ASL.Tests.Unit.LoopAndInlineOptimisationTests.NumericIdentityAndConstantReturnsInlineAndFoldTheCaller
 ASL.Tests.Unit.LoopAndInlineOptimisationTests.InliningAssignsTheReturnAfterTheCalleesSideEffects
@@ -1031,6 +1121,28 @@ ASL.Tests.Unit.LoopAndInlineOptimisationTests.ConstantsExposedByInliningAlsoFold
 ASL.Tests.Unit.LoopAndInlineOptimisationTests.FoldingLeavesBooleanRealConversionsAndSlotNarrowingToTheBackend
 ASL.Tests.Unit.LoopAndInlineOptimisationTests.NarrowIntegerShiftsUseTheSameFiveBitCountAsTheBackend
 ASL.Tests.Unit.LoopAndInlineOptimisationTests.BranchCleanupRemovesAnUnreachableExceptionRegionTogether
+ASL.Tests.Unit.LoopSlotTests.RowOffsetMovesOutsideTheInnerLoopOnly
+ASL.Tests.Unit.LoopSlotTests.LoopMotionPreservesWritesFaultsAndRounding(expected: "36", source: "function alias(count: int): int\n{\n    let scale "···)
+ASL.Tests.Unit.LoopSlotTests.LoopMotionPreservesWritesFaultsAndRounding(expected: "18", source: "function skipped(count: int): int\n{\n    let stri"···)
+ASL.Tests.Unit.LoopSlotTests.LoopMotionPreservesWritesFaultsAndRounding(expected: "0", source: "function empty(count: int): int\n{\n    let total "···)
+ASL.Tests.Unit.LoopSlotTests.LoopMotionPreservesWritesFaultsAndRounding(expected: "3", source: "function rounded(count: int): int\n{\n    let valu"···)
+ASL.Tests.Unit.MultiRangeTests.RemoveImpossibleValuesAndDefaults(expected: "11", source: "function probe(flag: bool): int\n{\n    let x = 4;"···)
+ASL.Tests.Unit.MultiRangeTests.RemoveImpossibleValuesAndDefaults(expected: "21", source: "enum Phase { Idle = 1, Queued = 5, Moving = 9, Don"···)
+ASL.Tests.Unit.MultiRangeTests.RemoveImpossibleValuesAndDefaults(expected: "16", source: "function probe(key: int): int\n{\n    if (key == 2"···)
+ASL.Tests.Unit.MultiRangeTests.RemoveImpossibleValuesAndDefaults(expected: "30", source: "function probe(x: int): int\n{\n    if (x < 0) ret"···)
+ASL.Tests.Unit.MultiRangeTests.RemoveImpossibleValuesAndDefaults(expected: "25", source: "function probe(a: bool, b: bool): int\n{\n    let "···)
+ASL.Tests.Unit.MultiRangeTests.RemoveImpossibleValuesAndDefaults(expected: "18", source: "function probe(flag: bool): int\n{\n    let x = -3"···)
+ASL.Tests.Unit.MultiRangeTests.RemoveImpossibleValuesAndDefaults(expected: "10", source: "function probe(a: bool, b: bool): int\n{\n    let "···)
+ASL.Tests.Unit.MultiRangeTests.RemoveImpossibleValuesAndDefaults(expected: "23", source: "function probe(flag: bool): int\n{\n    let x = 92"···)
+ASL.Tests.Unit.MultiRangeTests.RemoveImpossibleValuesAndDefaults(expected: "15", source: "function probe(x: int): int\n{\n    switch (x)\n  "···)
+ASL.Tests.Unit.MultiRangeTests.RemoveImpossibleValuesAndDefaults(expected: "9", source: "function probe(flag: bool, x: int): int\n{\n    le"···)
+ASL.Tests.Unit.MultiRangeTests.PreserveReachableValuesAndEffects(expected: "49", source: "function probe(x: int): int\n{\n    let kind = 2;\"···)
+ASL.Tests.Unit.MultiRangeTests.PreserveReachableValuesAndEffects(expected: "100", source: "function probe(x: int): int\n{\n    let v = 1;\n  "···)
+ASL.Tests.Unit.MultiRangeTests.PreserveReachableValuesAndEffects(expected: "14", source: "function probe(flag: bool): int\n{\n    let price "···)
+ASL.Tests.Unit.MultiRangeTests.PreserveReachableValuesAndEffects(expected: "31", source: "function probe(n: int): int\n{\n    let x = 1;\n  "···)
+ASL.Tests.Unit.MultiRangeTests.PreserveReachableValuesAndEffects(expected: "35", source: "function overwrite(ref x: int): void { x = 5; }\nf"···)
+ASL.Tests.Unit.MultiRangeTests.PreserveReachableValuesAndEffects(expected: "23", source: "function probe(flag: bool): int\n{\n    let x = 4;"···)
+ASL.Tests.Unit.MultiRangeTests.PreserveReachableValuesAndEffects(expected: "10", source: "function probe(first: bool, second: bool): int\n{\"···)
 ASL.Tests.Unit.ParserTests.AModuleItsImportsAndItsTypesAreRead
 ASL.Tests.Unit.ParserTests.ModifiersAreReadInAnyOrder
 ASL.Tests.Unit.ParserTests.ClassMembersAreToldApartByTheirShape
@@ -1053,6 +1165,29 @@ ASL.Tests.Unit.ParserTests.OneSpellingOfEachIsRefused(source: "const f = (x: int
 ASL.Tests.Unit.ParserTests.OneSpellingOfEachIsRefused(source: "let x;", message: "'x' has no type and no value")
 ASL.Tests.Unit.ParserTests.OneSpellingOfEachIsRefused(source: "using Clock = System.DateTime;", message: "a type is named with 'type'")
 ASL.Tests.Unit.ParserTests.TheWholeCorpusParsesWithoutADiagnostic
+ASL.Tests.Unit.PartialEscapeTests.ScalarizeLocalValues(expected: "13", source: "function probe(x: int): int\n{\n    const pair = ["···)
+ASL.Tests.Unit.PartialEscapeTests.ScalarizeLocalValues(expected: "13", source: "type Position = { x: int, y: int };\nfunction prob"···)
+ASL.Tests.Unit.PartialEscapeTests.ScalarizeLocalValues(expected: "4", source: "class Point { public x: int; public y: int; }\nfun"···)
+ASL.Tests.Unit.PartialEscapeTests.ScalarizeLocalValues(expected: "5", source: "function probe(n: int): int\n{\n    let total = 0;"···)
+ASL.Tests.Unit.PartialEscapeTests.ScalarizeLocalValues(expected: "21", source: "function probe(x: int): int\n{\n    const values ="···)
+ASL.Tests.Unit.PartialEscapeTests.ScalarizeLocalValues(expected: "0", source: "function probe(): int\n{\n    const empty = new in"···)
+ASL.Tests.Unit.PartialEscapeTests.ScalarizeLocalValues(expected: "24", source: "function probe(x: double): int\n{\n    const data "···)
+ASL.Tests.Unit.PartialEscapeTests.ScalarizeLocalValues(expected: "78", source: "function probe(n: int): int\n{\n    let x = n;\n  "···)
+ASL.Tests.Unit.PartialEscapeTests.AllocateOnEscapingArm(expected: "21", source: "function consume(value: int[]): int\n{\n    if (va"···)
+ASL.Tests.Unit.PartialEscapeTests.AllocateOnEscapingArm(expected: "12", source: "type Position = { x: int, y: int };\nfunction prob"···)
+ASL.Tests.Unit.PartialEscapeTests.AllocateOnEscapingArm(expected: "11", source: "function probe(x: int, flag: bool): int[]\n{\n    "···)
+ASL.Tests.Unit.PartialEscapeTests.AllocateOnEscapingArm(expected: "6", source: "function probe(x: int, flag: bool): int[]\n{\n    "···)
+ASL.Tests.Unit.PartialEscapeTests.PreserveObservableAllocations(expected: "14", source: "function probe(x: int): int\n{\n    const pair = ["···)
+ASL.Tests.Unit.PartialEscapeTests.PreserveObservableAllocations(expected: "9", source: "function probe(x: int): int\n{\n    const pair = ["···)
+ASL.Tests.Unit.PartialEscapeTests.PreserveObservableAllocations(expected: "17", source: "function probe(): int\n{\n    try { const pair = ["···)
+ASL.Tests.Unit.PartialEscapeTests.PreserveObservableAllocations(expected: "9", source: "function probe(): int\n{\n    const data = new int"···)
+ASL.Tests.Unit.PartialEscapeTests.PreserveObservableAllocations(expected: "8", source: "function probe(x: int): int\n{\n    const pair = ["···)
+ASL.Tests.Unit.PartialEscapeTests.PreserveObservableAllocations(expected: "5", source: "function probe(): int\n{\n    const pair = [\"red\"···)
+ASL.Tests.Unit.PartialEscapeTests.PreserveObservableAllocations(expected: "4", source: "function probe(x: int, flag: bool): int[]\n{\n    "···)
+ASL.Tests.Unit.PartialEscapeTests.PreserveObservableAllocations(expected: "42", source: "function replace(ref data: int[]) { data = [42]; }"···)
+ASL.Tests.Unit.PartialEscapeTests.PreserveObservableAllocations(expected: "9", source: "function probe(x: int): int\n{\n    try { const pa"···)
+ASL.Tests.Unit.PartialEscapeTests.PreserveObservableAllocations(expected: "11", source: "function probe(x: int, flag: bool): int[]\n{\n    "···)
+ASL.Tests.Unit.PartialEscapeTests.PreserveObservableAllocations(expected: "6", source: "function probe(x: int): int[]\n{\n    const pair ="···)
 ASL.Tests.Unit.ProductionTests.EveryDiagnosticHasANumberInItsCategorysHundred
 ASL.Tests.Unit.ProductionTests.ErrorsSayTheirNumberTheLineAndWhere(source: "const score = 0;\nscroe = 5;\nreturn score;", hundred: "ASL3", line: "scroe = 5;")
 ASL.Tests.Unit.ProductionTests.ErrorsSayTheirNumberTheLineAndWhere(source: "const x: int = \"text\";\nreturn x;", hundred: "ASL4", line: "const x: int = \"text\";")
@@ -1088,6 +1223,52 @@ ASL.Tests.Unit.ProjectFileTests.TheNearestProjectFileBringsInFoldersFilesAndPatt
 ASL.Tests.Unit.ProjectFileTests.ABadProjectFileIsAnErrorAndNoneIsNone
 ASL.Tests.Unit.ProjectFileTests.TheModuleASourceDeclares
 ASL.Tests.Unit.ProjectFileTests.AProgramCompilesWithWhatItsProjectFileBringsIn
+ASL.Tests.Unit.RangePropagationTests.ProveImpossiblePaths(expected: "12", source: "function probe(x: int): int\n{\n    if (x < 0) ret"···)
+ASL.Tests.Unit.RangePropagationTests.ProveImpossiblePaths(expected: "501", source: "function probe(x: int): int\n{\n    if (x == 5) re"···)
+ASL.Tests.Unit.RangePropagationTests.ProveImpossiblePaths(expected: "11", source: "function probe(flag: bool): int\n{\n    let value "···)
+ASL.Tests.Unit.RangePropagationTests.ProveImpossiblePaths(expected: "24", source: "function probe(key: int): int\n{\n    if (key < 0)"···)
+ASL.Tests.Unit.RangePropagationTests.ProveImpossiblePaths(expected: "-28", source: "function probe(x: int): int\n{\n    if (x % 8 < -7"···)
+ASL.Tests.Unit.RangePropagationTests.ProveImpossiblePaths(expected: "8", source: "function probe(a: long, b: long): int\n{\n    if ("···)
+ASL.Tests.Unit.RangePropagationTests.ProveImpossiblePaths(expected: "14", source: "function probe(x: int): int\n{\n    if (x >= 15 &&"···)
+ASL.Tests.Unit.RangePropagationTests.ProveImpossiblePaths(expected: "6", source: "function probe(n: int): int\n{\n    let x = 0;\n  "···)
+ASL.Tests.Unit.RangePropagationTests.ProveImpossiblePaths(expected: "19", source: "enum Status { Idle = 0, Active = 4, Complete = 9 }"···)
+ASL.Tests.Unit.RangePropagationTests.KeepUnprovenPathsAndFaults(expected: "12", source: "function probe(flag: bool): int\n{\n    let x = 21"···)
+ASL.Tests.Unit.RangePropagationTests.KeepUnprovenPathsAndFaults(expected: "17", source: "function probe(flag: bool): int\n{\n    let value "···)
+ASL.Tests.Unit.RangePropagationTests.KeepUnprovenPathsAndFaults(expected: "15", source: "function probe(x: int): int\n{\n    if (x == 7)\n "···)
+ASL.Tests.Unit.RangePropagationTests.KeepUnprovenPathsAndFaults(expected: "52", source: "function probe(n: int): int\n{\n    let i = 0;\n  "···)
+ASL.Tests.Unit.RangePropagationTests.KeepUnprovenPathsAndFaults(expected: "22", source: "function probe(n: int): int\n{\n    let x = 3;\n  "···)
+ASL.Tests.Unit.RangePropagationTests.KeepUnprovenPathsAndFaults(expected: "31", source: "function mutate(ref x: int): void { x = 31; }\nfun"···)
+ASL.Tests.Unit.RangePropagationTests.KeepUnprovenPathsAndFaults(expected: "5", source: "function probe(x: double): int\n{\n    if (x < 1.0"···)
+ASL.Tests.Unit.RangePropagationTests.KeepUnprovenPathsAndFaults(expected: "33", source: "function probe(x: int): int\n{\n    if (x++ < 5 &&"···)
+ASL.Tests.Unit.RangePropagationTests.KeepUnprovenPathsAndFaults(expected: "13", source: "function probe(x: int, y: int): int\n{\n    if (x "···)
+ASL.Tests.Unit.ReferenceFactsTests.FoldObservations(expected: "128515", source: "function probe(flag: bool): int\n{\n    let label "···)
+ASL.Tests.Unit.ReferenceFactsTests.FoldObservations(expected: "6", source: "function probe(flag: bool): int\n{\n    let label "···)
+ASL.Tests.Unit.ReferenceFactsTests.FoldObservations(expected: "9", source: "function probe(flag: bool): int\n{\n    let data ="···)
+ASL.Tests.Unit.ReferenceFactsTests.FoldObservations(expected: "4", source: "class Entry { public count = 4; }\nfunction probe("···)
+ASL.Tests.Unit.ReferenceFactsTests.FoldObservations(expected: "7", source: "function probe(): int\n{\n    const a: any = \"\";"···)
+ASL.Tests.Unit.ReferenceFactsTests.FoldObservations(expected: "201", source: "function probe(flag: bool): int\n{\n    let size ="···)
+ASL.Tests.Unit.ReferenceFactsTests.RefineOnMatchingEdge(expected: "9", source: "function probe(label: string): int\n{\n    if (lab"···)
+ASL.Tests.Unit.ReferenceFactsTests.RefineOnMatchingEdge(expected: "128516", source: "function probe(label: string): int\n{\n    if (lab"···)
+ASL.Tests.Unit.ReferenceFactsTests.PreserveIdentityFaultsAndAssignments(expected: "12", source: "function read(flag: bool): int\n{\n    let text = "···)
+ASL.Tests.Unit.ReferenceFactsTests.PreserveIdentityFaultsAndAssignments(expected: "4", source: "function change(ref label: string) { label = \"nex"···)
+ASL.Tests.Unit.ReferenceFactsTests.PreserveIdentityFaultsAndAssignments(expected: "9", source: "function read(n: int): int\n{\n    let text = \"a\"···)
+ASL.Tests.Unit.ReferenceFactsTests.PreserveIdentityFaultsAndAssignments(expected: "17", source: "function read(): int\n{\n    const missing: string"···)
+ASL.Tests.Unit.ReferenceFactsTests.PreserveIdentityFaultsAndAssignments(expected: "105", source: "function read(n: int): int\n{\n    let name = \"a\"···)
+ASL.Tests.Unit.ReferenceFactsTests.PreserveIdentityFaultsAndAssignments(expected: "8", source: "function read(n: int): int\n{\n    let data = [1, "···)
+ASL.Tests.Unit.ReferenceFactsTests.PreserveIdentityFaultsAndAssignments(expected: "4", source: "function read(): int\n{\n    const a = [1, 2];\n  "···)
+ASL.Tests.Unit.ReferenceFactsTests.PreserveIdentityFaultsAndAssignments(expected: "42", source: "function read(): int\n{\n    const none: string = "···)
+ASL.Tests.Unit.ReferenceFactsTests.PreserveIdentityFaultsAndAssignments(expected: "9", source: "function probe(text: string, replacement: string):"···)
+ASL.Tests.Unit.ReferenceFactsTests.PreserveIdentityFaultsAndAssignments(expected: "11", source: "function invoke(options: any): int\n{\n    const a"···)
+ASL.Tests.Unit.ReturnFactsTests.FoldUsersAndKeepCalls(expected: "9", example: "SideEffects")
+ASL.Tests.Unit.ReturnFactsTests.FoldUsersAndKeepCalls(expected: "43", example: "Chain")
+ASL.Tests.Unit.ReturnFactsTests.FoldUsersAndKeepCalls(expected: "14", example: "Real")
+ASL.Tests.Unit.ReturnFactsTests.FoldUsersAndKeepCalls(expected: "44", example: "Overloads")
+ASL.Tests.Unit.ReturnFactsTests.FoldUsersAndKeepCalls(expected: "5", example: "Recursion")
+ASL.Tests.Unit.ReturnFactsTests.RespectAlternativeResultsAndUnwind(expected: "3", source: "function signed(flag: bool): double\n{\n    if (fl"···)
+ASL.Tests.Unit.ReturnFactsTests.RespectAlternativeResultsAndUnwind(expected: "8589934592", source: "function wide(flag: bool): long\n{\n    if (flag) "···)
+ASL.Tests.Unit.ReturnFactsTests.RespectAlternativeResultsAndUnwind(expected: "24", source: "function choose(flag: bool): int\n{\n    if (flag)"···)
+ASL.Tests.Unit.ReturnFactsTests.RespectAlternativeResultsAndUnwind(expected: "37", source: "function read(fail: bool): int\n{\n    if (fail) t"···)
+ASL.Tests.Unit.ReturnFactsTests.RespectAlternativeResultsAndUnwind(expected: "9", source: "class Base\n{\n    public virtual function value(f"···)
 ASL.Tests.Unit.RuntimeCatalogTests.NumericLookupsLeaveUnrelatedLibrariesUnmaterialized
 ASL.Tests.Unit.RuntimeCatalogTests.LaterExpansionKeepsExistingSymbolsAndTrustedFileIdentities
 ASL.Tests.Unit.RuntimeCatalogTests.TypeArityLookupDoesNotAcceptAnAlreadyLoadedWrongArity(first: 0, second: 1)
@@ -1126,6 +1307,16 @@ ASL.Tests.Unit.RuntimeTests.AFieldInitialiserRuns
 ASL.Tests.Unit.RuntimeTests.AListFromTheStandardLibraryHoldsAndReturnsInts
 ASL.Tests.Unit.RuntimeTests.MathReachesTheHost
 ASL.Tests.Unit.RuntimeTests.AnExampleFromTheCorpusRunsWhole
+ASL.Tests.Unit.ScriptLocalTests.PrivateCountersUseLocalStorage
+ASL.Tests.Unit.ScriptLocalTests.ScopeAliasesAndWidthSurviveReload(first: "16", second: "16", source: "let total = 0;\nfor (let i = 0; i < 2; i++)\n{\n  "···)
+ASL.Tests.Unit.ScriptLocalTests.ScopeAliasesAndWidthSurviveReload(first: "4", second: "4", source: "let score = 1;\nconst action: any = () => score++;"···)
+ASL.Tests.Unit.ScriptLocalTests.ScopeAliasesAndWidthSurviveReload(first: "144", second: "144", source: "let total = 3;\nfor (let i = 0; i < 2; i++) total "···)
+ASL.Tests.Unit.ScriptLocalTests.ScopeAliasesAndWidthSurviveReload(first: "3", second: "6", source: "let counter: int;\nfor (let i = 0; i < 3; i++) cou"···)
+ASL.Tests.Unit.ScriptLocalTests.ScopeAliasesAndWidthSurviveReload(first: "9", second: "9", source: "let score = 3;\nfunction read(): int { return scor"···)
+ASL.Tests.Unit.ScriptLocalTests.ScopeAliasesAndWidthSurviveReload(first: "10", second: "10", source: "let score = 1;\nref other = ref score;\nfor (let i"···)
+ASL.Tests.Unit.ScriptLocalTests.ScopeAliasesAndWidthSurviveReload(first: "12", second: "12", source: "let value = (byte)250;\nfor (let i = 0; i < 3; i++"···)
+ASL.Tests.Unit.ScriptLocalTests.ScopeAliasesAndWidthSurviveReload(first: "7", second: "7", source: "let total = 0;\nfor (let i = 0; i < 6; i++)\n{\n  "···)
+ASL.Tests.Unit.ScriptLocalTests.ReentryCanReplaceTheValueReadAfterACall
 ASL.Tests.Unit.StructStorageTests.AStructArrayUsesOneAllocationIncludingItsNestedFields(count: 0)
 ASL.Tests.Unit.StructStorageTests.AStructArrayUsesOneAllocationIncludingItsNestedFields(count: 1)
 ASL.Tests.Unit.StructStorageTests.AStructArrayUsesOneAllocationIncludingItsNestedFields(count: 1000)
@@ -1485,7 +1676,6 @@ ASL.Tests.Library.LinkingTests.ALinkIsTakenApartAsExpoDoes(url: "https://example
 ASL.Tests.Library.LinkingTests.ALinkIsTakenApartAsExpoDoes(url: "sampleapp:///only/path", expected: "sampleapp||only/path|{}")
 ASL.Tests.Library.LinkingTests.ALinkIsTakenApartAsExpoDoes(url: "mailto:help@example.com", expected: "mailto||help@example.com|{}")
 ASL.Tests.Library.LinkingTests.LinksComeInAndGoOut
-ASL.Tests.Library.PropsTests.DelegateChecksSurviveRecycledTypeIds
 ASL.Tests.Library.PropsTests.ComponentPropsGiveTheirAnswer(name: "p03_component_props_keep_plain_null_results")
 ASL.Tests.Library.PropsTests.ComponentPropsGiveTheirAnswer(name: "p04_function_value_components_keep_props")
 ASL.Tests.Library.PropsTests.ComponentPropsGiveTheirAnswer(name: "p01_component_tags_keep_the_values_passed_once")
@@ -1496,6 +1686,7 @@ ASL.Tests.Library.PropsTests.ComponentPropsGiveTheirAnswer(name: "p08_react_nati
 ASL.Tests.Library.PropsTests.ComponentPropsGiveTheirAnswer(name: "p10_pixel_art_reuses_image_props")
 ASL.Tests.Library.PropsTests.ComponentPropsGiveTheirAnswer(name: "p09_an_any_parameter_takes_react_natives_events")
 ASL.Tests.Library.PropsTests.ComponentPropsGiveTheirAnswer(name: "p06_jsx_spreads_merge_in_the_order_written")
+ASL.Tests.Library.PropsTests.DelegateChecksSurviveRecycledTypeIds
 ASL.Tests.Library.PropsTests.ObjectTypesAndSpreadsReportTheirMistakes(source: "type A = { a: int }; type B = A & { a: string };", error: "nothing is both (Omit it from one)")
 ASL.Tests.Library.PropsTests.ObjectTypesAndSpreadsReportTheirMistakes(source: "type A = { a?: int }; type B = Pick<A, \"a\" | \"z"···, error: "has no field 'z'")
 ASL.Tests.Library.PropsTests.ObjectTypesAndSpreadsReportTheirMistakes(source: "import { Tag } from React;\ntype P = { title?: str"···, error: "a spread is of an object type")

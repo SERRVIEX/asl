@@ -1,7 +1,5 @@
 namespace ASL.Tests.Language;
 
-using ASL.Semantics;
-
 /// <summary>Reflection and attributes, as C# has them: a type's fields, properties and methods (names, types, static
 /// or not), values read and written through them (instance and static, a wrong type refused), methods invoked by name,
 /// attributes read back at run time from types and members (positional and named arguments), base types,

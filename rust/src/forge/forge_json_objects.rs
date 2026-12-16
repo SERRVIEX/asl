@@ -21,6 +21,7 @@ use crate::runtime::foreign::HostObject;
 use crate::runtime::integer_conversion::IntegerConversion;
 use crate::runtime::runtime_layout::RuntimeLayout;
 use crate::runtime::runtime_rules::RuntimeRules;
+use crate::semantics::owned::Owned;
 use crate::semantics::r#type::{ASLType, TypeKind, TypeSystem};
 use crate::semantics::symbol::{AggregateKind, FieldSymbol, Symbol, TypeSymbol};
 use crate::syntax::node::Modifier;
@@ -29,13 +30,83 @@ use crate::syntax::node::Modifier;
 struct JsonStatics {
     // Types for what parsing makes: their own, as no compilation is at hand when it runs
     types: TypeSystem,
-    shapes: HashMap<String, TypeSymbol>,
+    shapes: HashMap<Vec<(String, ASLType)>, TypeSymbol>,
+    next_shape_collection: usize,
 }
 
-static STATICS: ForgeGlobal<JsonStatics> = ForgeGlobal::new(|| JsonStatics { types: TypeSystem::new(), shapes: HashMap::new() });
+const SHAPE_BUDGET: usize = 1024;
+
+static STATICS: ForgeGlobal<JsonStatics> = ForgeGlobal::new(|| JsonStatics {
+    types: TypeSystem::new(),
+    shapes: HashMap::new(),
+    next_shape_collection: SHAPE_BUDGET,
+});
 
 unsafe fn types() -> &'static TypeSystem {
     &(*STATICS.get()).types
+}
+
+/// Traces generated layouts alongside live objects and arrays, including host roots.
+pub(crate) struct ShapeSweep {
+    dead: HashSet<TypeSymbol>,
+    pending: Vec<TypeSymbol>,
+}
+
+impl ShapeSweep {
+    pub unsafe fn begin() -> Option<Self> {
+        let shapes = &(*STATICS.get()).shapes;
+        if shapes.is_empty() { return None; }
+        Some(Self { dead: shapes.values().cloned().collect(), pending: Vec::new() })
+    }
+
+    pub fn mark(&mut self, shape: TypeSymbol) {
+        if shape.is_shape() && self.dead.remove(&shape) {
+            self.pending.push(shape);
+        }
+    }
+
+    pub fn mark_element(&mut self, mut element: ASLType) {
+        while let Some(array) = element.as_array() {
+            element = array.element();
+        }
+        if let Some(aggregate) = element.as_aggregate() {
+            self.mark(aggregate.definition());
+        }
+    }
+
+    pub unsafe fn finish(mut self) {
+        // A field may now be null and an array empty. Their declared element layouts
+        // still matter when the script writes another value or serializes the object.
+        while let Some(shape) = self.pending.pop() {
+            for member in shape.members_ref().iter() {
+                if let Symbol::Field(field) = member {
+                    self.mark_element(field.r#type());
+                }
+            }
+        }
+
+        let statics = STATICS.get();
+        if !self.dead.is_empty() {
+            (*statics).shapes.retain(|_, shape| !self.dead.contains(shape));
+            let owned = Owned::new(self.dead);
+            // Invalidate all type-dependent lookups before a later allocation reuses an ID.
+            ForgeJSONPlans::forget_shapes();
+            ForgeDynamic::forget(&owned);
+            RuntimeLayout::forget(&owned);
+            (*statics).types.forget(&owned);
+            ForgeTypes::forget(&owned);
+
+            // A generated class owns its fields and each field points back at its class.
+            for shape in owned.types() {
+                for member in shape.members_mut().drain(..) {
+                    member.base().set_container(None);
+                }
+            }
+        }
+
+        // Large live documents should not force a full collection on every subsequent parse.
+        (*statics).next_shape_collection = SHAPE_BUDGET.max((*statics).shapes.len() * 2);
+    }
 }
 
 /// `JSON`: `JSON.parse(text)` makes real objects (each of the object type its keys make, as an
@@ -51,6 +122,15 @@ impl ForgeJSONObjects {
     // How deep a document may nest: deeper is refused, not a stack overflow
     pub(crate) const DEEPEST: i32 = 512;
 
+    // A layout holds host metadata even when the corresponding ASL object was tiny. Collect
+    // between documents, never while the decoder holds partly constructed types outside the heap.
+    pub(crate) unsafe fn collect_shapes_if_needed(frame: *mut u64) {
+        let statics = STATICS.get();
+        if (*statics).shapes.len() >= (*statics).next_shape_collection {
+            Sweeper::collect_shapes(frame);
+        }
+    }
+
     // ---- JSON.parse ---------------------------------------------------------------------------
 
     // Parse: A the result, B the text
@@ -60,6 +140,7 @@ impl ForgeJSONObjects {
             return ForgeExceptions::raise(ip, f, "System.FormatException", "\"null\" is not valid JSON");
         }
 
+        Self::collect_shapes_if_needed(f);
         // Read where it lies: nothing is allocated on the script's heap until all of it is
         let source: &[u16] = ForgeStrings::span(text);
         let read = (|| -> Result<Node, Malformed> {
@@ -88,7 +169,12 @@ impl ForgeJSONObjects {
         let value = *f.offset((*ip).b as isize) as *mut u64;
         let keys = *f.offset((*ip).c as isize) as *mut u64;
         let space = *f.offset((*ip).d as isize) as *mut u64;
-        let mut writer = Writer::new(Self::indent_of(space));
+        // Keep one small output buffer per thread. Take ownership before any nested call.
+        thread_local! {
+            static SPARE: std::cell::Cell<Option<Writer>> = const { std::cell::Cell::new(None) };
+        }
+        let mut writer = SPARE.take().unwrap_or_else(|| Writer::new(String::new()));
+        writer.indent = Self::indent_of(space);
         if !keys.is_null() && Sweeper::kind_of(*keys) == Sweeper::KIND_ARRAY && ForgeDynamic::item_kind(keys) == BytecodeTypeKind::Ptr {
             let mut kept = HashSet::new();
             for i in 0..(*keys.add(1) as i64) {
@@ -102,12 +188,17 @@ impl ForgeJSONObjects {
 
         let said = writer.value(value, 0);
         if let Some(fault) = writer.fault() {
-            let fault = fault.to_string();
-            return ForgeExceptions::raise(ip, f, "System.InvalidOperationException", &fault);
+            return ForgeExceptions::raise(ip, f, "System.InvalidOperationException", fault);
         }
 
         // Nothing JSON can say (a function): no text
-        *f.offset((*ip).a as isize) = if said { ForgeStrings::make(f, writer.text()) as u64 } else { 0 };
+        *f.offset((*ip).a as isize) = if said { ForgeStrings::copy_host_units(f, &writer.text) as u64 } else { 0 };
+        if writer.text.capacity() <= 2048 && writer._open.is_empty() {
+            writer.text.clear();
+            writer.keys = None;
+            writer.indent.clear();
+            SPARE.set(Some(writer));
+        }
         ip.add(1)
     }
 
@@ -247,9 +338,9 @@ impl ForgeJSONObjects {
 
     // The object type with these fields, one for each set of fields (in any order)
     pub(crate) fn shape_of(fields: &[(String, ASLType)]) -> TypeSymbol {
-        let mut ordered: Vec<&(String, ASLType)> = fields.iter().collect();
-        ordered.sort_by(|a, b| a.0.cmp(&b.0));
-        let key = ordered.iter().map(|p| format!("{}:{}", p.0, p.1)).collect::<Vec<_>>().join(",");
+        // Keep names and types separate. A legal key like "a:int,b" must not alias two fields.
+        let mut key: Vec<_> = fields.iter().map(|(name, ty)| (name.clone(), ForgeArrays::canonical(ty))).collect();
+        key.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let shapes = unsafe { &mut (*STATICS.get()).shapes };
         if let Some(shape) = shapes.get(&key) {
             return shape.clone();
@@ -438,9 +529,21 @@ impl ForgeJSONObjects {
             return Ok(Node::Number { value: if negative { -value } else { value }, whole });
         }
 
-        // ASCII only, by now: as .NET's double.Parse (invariant, a number past a double's reach infinity)
-        let digits = String::from_utf16_lossy(&text[start..*at]);
-        let value: f64 = digits.parse().unwrap_or(f64::NAN);
+        // Only ASCII digits, signs, decimal points and exponents reach this point.
+        // Most numbers fit a small buffer, including every round-trip double we emit.
+        let digits = &text[start..*at];
+        let mut local = [0u8; 32];
+        let long;
+        let ascii = if digits.len() <= local.len() {
+            for (byte, &unit) in local.iter_mut().zip(digits) {
+                *byte = unit as u8;
+            }
+            std::str::from_utf8(&local[..digits.len()]).expect("ASCII JSON number")
+        } else {
+            long = String::from_utf16_lossy(digits);
+            long.as_str()
+        };
+        let value: f64 = ascii.parse().unwrap_or(f64::NAN);
         Ok(Node::Number { value, whole })
     }
 
@@ -518,13 +621,13 @@ impl ForgeJSONObjects {
             Node::Text(_) => types.string(),
             Node::Items(items) => types.array_of(&Self::common(items)).into(),
             Node::Fields(fields) => {
-                let keys: Vec<(Vec<u16>, ASLType)> = fields.iter().map(|p| (p.0.clone(), Self::type_of(&p.1))).collect();
+                let keys: Vec<(&[u16], ASLType)> = fields.iter().map(|p| (p.0.as_slice(), Self::type_of(&p.1))).collect();
                 if let Some(known) = unsafe { ForgeJSONPlans::known_shape(&keys) } {
                     return known;
                 }
                 let shape: Vec<(String, ASLType)> = keys.iter().map(|(name, r#type)| (String::from_utf16_lossy(name), r#type.clone())).collect();
                 let made: ASLType = types.aggregate(&Self::shape_of(&shape), &[]).into();
-                unsafe { ForgeJSONPlans::keep_shape(keys, made.clone()) };
+                unsafe { ForgeJSONPlans::keep_shape(&keys, made.clone()) };
                 made
             }
             Node::Nothing | Node::Integer(_) => types.any(),
@@ -582,12 +685,7 @@ impl ForgeJSONObjects {
                     _ => Self::r#box(f, value.to_bits(), BytecodeTypeKind::F64),
                 },
             },
-            Node::Text(value) => {
-                let made = ForgeStrings::reserve(f, value.len() as i32);
-                ForgeStrings::units_mut(made).copy_from_slice(value);
-                ForgeStrings::finish(made);
-                made as u64
-            }
+            Node::Text(value) => ForgeStrings::copy_host_units(f, value) as u64,
             Node::Items(items) => {
                 let element = r#type.as_array().expect("an array's type").element();
                 let array = Self::new_array(f, &element, items.len() as i64);
@@ -605,14 +703,17 @@ impl ForgeJSONObjects {
                 let plan = ForgeJSONPlans::of(id);
                 let made = Sweeper::allocate(f, 1 + plan.words as i64, Sweeper::header(Sweeper::KIND_OBJECT, id as u64));
                 ForgeTemporaries::hold(made);
-                let places: HashMap<&[u16], usize> =
-                    if fields.len() < FEW_KEYS { HashMap::new() } else { fields.iter().enumerate().map(|(i, p)| (&p.0[..], i)).collect() };
+                // Even large records need no lookup table when their order matches the plan.
+                let mut places: Option<HashMap<&[u16], usize>> = None;
                 for (at, field) in plan.fields.iter().enumerate() {
                     // Most often where the type has it: the type was made of keys in this order
                     let value = match fields.get(at) {
                         Some(given) if given.0 == field.units => &given.1,
                         _ if fields.len() < FEW_KEYS => fields.iter().find(|p| p.0 == field.units).map_or(&Node::Nothing, |p| &p.1),
-                        _ => places.get(&field.units[..]).map_or(&Node::Nothing, |&i| &fields[i].1),
+                        _ => {
+                            let index = places.get_or_insert_with(|| fields.iter().enumerate().map(|(i, p)| (&p.0[..], i)).collect());
+                            index.get(&field.units[..]).map_or(&Node::Nothing, |&i| &fields[i].1)
+                        }
                     };
                     *made.add(1 + field.index) = Self::make(f, value, &field.declared);
                 }
@@ -1006,7 +1107,7 @@ impl Writer {
 
     // `new Writer { Indent = indent }`
     fn new(indent: String) -> Writer {
-        Writer { _open: Vec::new(), text: Vec::new(), indent, keys: None, fault: None }
+        Writer { _open: Vec::new(), text: Vec::with_capacity(128), indent, keys: None, fault: None }
     }
 
     fn append(&mut self, text: &str) {
@@ -1114,14 +1215,7 @@ impl Writer {
             return true;
         }
         self._open.push(array as usize);
-        let kind = ForgeDynamic::item_kind(array);
-        self.items(*array.add(1) as i64, depth, &mut |writer, i| {
-            // Nothing JSON can say, in an array: null
-            let element = ForgeArrays::element(array);
-            if !writer.word(ForgeJSONObjects::load_item(array, i, kind), kind, Some(&element), depth + 1) {
-                writer.append("null");
-            }
-        });
+        self.items(array, *array.add(1) as i64, depth);
         self._open.pop();
         true
     }
@@ -1143,13 +1237,7 @@ impl Writer {
         if let Some((items, count)) = plan.list {
             let array = *value.add(1 + items) as *mut u64;
             let length = if array.is_null() { 0 } else { *value.add(1 + count) as i64 };
-            let kind = if array.is_null() { BytecodeTypeKind::Ptr } else { ForgeDynamic::item_kind(array) };
-            self.items(length, depth, &mut |writer, i| {
-                let element = ForgeArrays::element(array);
-                if !writer.word(ForgeJSONObjects::load_item(array, i, kind), kind, Some(&element), depth + 1) {
-                    writer.append("null");
-                }
-            });
+            self.items(array, length, depth);
             self._open.pop();
             return true;
         }
@@ -1211,20 +1299,26 @@ impl Writer {
         true
     }
 
-    fn items(&mut self, length: i64, depth: i32, item: &mut dyn FnMut(&mut Writer, i64)) {
-        self.append("[");
-        let mut i = 0;
-        while i < length && self.fault.is_none() {
-            self.append(if i > 0 { "," } else { "" });
-            self.line(depth + 1);
-            item(self, i);
-            i += 1;
-        }
-
+    unsafe fn items(&mut self, array: *mut u64, length: i64, depth: i32) {
+        self.text.push(b'[' as u16);
         if length > 0 {
+            let element = ForgeArrays::element(array);
+            let kind = ForgeDynamic::item_kind(array);
+            for i in 0..length {
+                if self.fault.is_some() {
+                    break;
+                }
+                if i > 0 {
+                    self.text.push(b',' as u16);
+                }
+                self.line(depth + 1);
+                if !self.word(ForgeJSONObjects::load_item(array, i, kind), kind, Some(&element), depth + 1) {
+                    self.append("null");
+                }
+            }
             self.line(depth);
         }
-        self.append("]");
+        self.text.push(b']' as u16);
     }
 
     fn line(&mut self, depth: i32) {

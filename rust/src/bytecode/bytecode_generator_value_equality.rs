@@ -98,7 +98,7 @@ impl BytecodeGenerator<'_> {
         let holds = self.builder.new_block("equal.holds");
         let other_type = self.builder.new_block("equal.other-type");
         let end = self.builder.new_block("equal.end");
-        let is = self.builder.emit_symbol(Op::IsInst, BytecodeType::Bool, Some(Symbol::Type(definition.clone())), &[other.clone()]);
+        let is = self.builder.emit_symbol(Op::IsInst, BytecodeType::Bool, Some(Symbol::Type(definition.clone())), std::slice::from_ref(&other));
         self.builder.emit_branch_if(is, &holds, &other_type);
 
         self.builder.set_block(Some(holds));

@@ -24,6 +24,11 @@ pub fn is_surrogate_pair(high: u16, low: u16) -> bool {
 /// `ReadOnlySpan<char>` a `string` converts to).
 pub trait ForgeText {
     fn units(self) -> Vec<u16>;
+
+    /// Host text remains valid across a collection, so it can be encoded into the final string.
+    fn host_text(&self) -> Option<&str> {
+        None
+    }
 }
 
 impl ForgeText for &[u16] {
@@ -48,11 +53,19 @@ impl ForgeText for &str {
     fn units(self) -> Vec<u16> {
         self.encode_utf16().collect()
     }
+
+    fn host_text(&self) -> Option<&str> {
+        Some(self)
+    }
 }
 
 impl ForgeText for &String {
     fn units(self) -> Vec<u16> {
         self.encode_utf16().collect()
+    }
+
+    fn host_text(&self) -> Option<&str> {
+        Some(self)
     }
 }
 
@@ -60,23 +73,48 @@ impl ForgeText for String {
     fn units(self) -> Vec<u16> {
         self.encode_utf16().collect()
     }
+
+    fn host_text(&self) -> Option<&str> {
+        Some(self)
+    }
 }
 
 impl ForgeStrings {
     /// A string of these units, on the heap (may collect first): UTF-16 units, or a host string's.
     pub unsafe fn make(frame: *mut u64, text: impl ForgeText) -> *mut u64 {
+        if let Some(host) = text.host_text() {
+            return Self::make_text(frame, host);
+        }
         // The units copied first: making the string can collect, and they may be another string's
-        let units: Vec<u16> = text.units();
-        let made = ForgeStrings::reserve(frame, units.len() as i32);
-        std::ptr::copy_nonoverlapping(units.as_ptr(), made.add(2) as *mut u16, units.len());
-        ForgeStrings::finish(made);
+        Self::copy_host_units(frame, &text.units())
+    }
+
+    /// The source must be owned by the host. Reserving the destination may collect VM strings.
+    pub(super) unsafe fn copy_host_units(frame: *mut u64, units: &[u16]) -> *mut u64 {
+        let made = Self::reserve(frame, units.len() as i32);
+        Self::units_mut(made).copy_from_slice(units);
+        Self::finish(made);
         made
     }
 
-    /// A string of this text, on the heap (may collect first): [`make`](ForgeStrings::make) of a host
-    /// string, its UTF-16 units.
+    /// Encode host-owned UTF-8 once, without a temporary UTF-16 vector or a final counting pass.
     pub unsafe fn make_text(frame: *mut u64, text: &str) -> *mut u64 {
-        ForgeStrings::make(frame, text)
+        if text.is_ascii() {
+            let made = Self::reserve(frame, text.len() as i32);
+            for (unit, byte) in Self::units_mut(made).iter_mut().zip(text.bytes()) {
+                *unit = byte as u16;
+            }
+            Self::finish_counted(made, text.len());
+            return made;
+        }
+
+        let (units, points) = text.chars().fold((0usize, 0usize), |(n, p), c| (n + c.len_utf16(), p + 1));
+        let made = Self::reserve(frame, units as i32);
+        for (unit, encoded) in Self::units_mut(made).iter_mut().zip(text.encode_utf16()) {
+            *unit = encoded;
+        }
+        Self::finish_counted(made, points);
+        made
     }
 
     /// A string with room for this many units, to be filled and then [`finish`](ForgeStrings::finish)ed.

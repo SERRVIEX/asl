@@ -7,8 +7,7 @@ use crate::semantics::r#type::{ASLType, TypeKind};
 use crate::semantics::symbol::MethodSymbol;
 
 /// The standard library's ASL sources, embedded (the C# assembly's `lib/...` resources).
-#[path = "forge_library_sources.rs"]
-pub mod forge_library_sources;
+pub use crate::forge::forge_library_sources;
 
 pub use crate::forge::forge_instruction::ForgeHandler;
 

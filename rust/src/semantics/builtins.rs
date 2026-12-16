@@ -318,7 +318,6 @@ impl Builtins {
             Slot::Any => types.any(),
             Slot::StringArray => types.array(&types.string(), 1).into(),
             Slot::TypeHandle => types.aggregate(&created[Self::TYPE_HANDLE_NAME], &[]).into(),
-            Slot::Void => types.void(),
         }
     }
 }
@@ -336,10 +335,6 @@ enum Reach {
 /// How a built-in member's type is spelled without a `TypeSystem` to hand.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Slot {
-    /// No type; a constructor-like member (the C# enum's zero value; nothing names it here).
-    #[allow(dead_code)]
-    Void,
-
     /// `bool`.
     Bool,
 

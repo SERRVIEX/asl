@@ -1,7 +1,5 @@
 namespace ASL.Tests.Language;
 
-using ASL.Semantics;
-
 /// <summary>References, as C# has them: an <c>in</c> parameter (given by reference, read and never written: written
 /// at the call or left out, a value that is no variable given through a copy, a method of the struct run on a copy, the
 /// caller's later writes seen through it), and ref locals (<c>ref p = ref items[i];</c>: another name for a local, a

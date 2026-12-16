@@ -57,6 +57,7 @@ public static class Inline
         }
 
         var plans = new Dictionary<BytecodeFunction, Plan?>();
+        var specialized = new FunctionSpecialization();
         int inlined = 0;
         foreach (BytecodeFunction caller in module.Functions)
         {
@@ -79,8 +80,9 @@ public static class Inline
                         plans[callee] = plan;
                     }
 
-                    if (plan is null || call.Operands.Count != callee.ParameterTypes.Count
-                        || Expand(plan, call, caller) is not { } body)
+                    if (call.Operands.Count != callee.ParameterTypes.Count) continue;
+                    plan ??= specialized.TryPlan(callee, call);
+                    if (plan is null || Expand(plan, call, caller) is not { } body)
                     {
                         continue;
                     }
@@ -99,13 +101,14 @@ public static class Inline
                 // Plans hold the callee's instruction objects. Optimising this body may replace
                 // producers and rewrite their users, so a plan made before those edits is stale.
                 plans.Remove(caller);
+                specialized.Invalidate(caller);
             }
         }
 
         return inlined;
     }
 
-    private static Plan? PlanFor(BytecodeFunction callee)
+    internal static Plan? PlanFor(BytecodeFunction callee)
     {
         if (callee.Blocks.Count != 1)
         {
@@ -384,7 +387,7 @@ public static class Inline
 
     // What a callee is made of, when it can be copied: its instructions, the locals that only hold a
     // parameter (by slot and by register, to which parameter), and what it returns
-    private sealed record Plan(
+    internal sealed record Plan(
         List<BytecodeInstruction> Body,
         Dictionary<int, int> ParameterSlots,
         Dictionary<int, int> ParameterRegisters,

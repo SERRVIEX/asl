@@ -219,7 +219,7 @@ fn api_script() -> Result<Rc<dyn ASLScript>, String> {
 
 #[test]
 fn run_and_call_take_and_give_back_plain_host_values() {
-    run_table(&format!("{API}RunAndCallTakeAndGiveBackPlainHostValues"), vec![("forge".to_string(), ())], |_, _| {
+    fact(&format!("{API}RunAndCallTakeAndGiveBackPlainHostValues"), || {
         let script = api_script()?;
         let result = (|| {
             same("string ran", &ran(&script)?)?;
@@ -238,7 +238,7 @@ fn run_and_call_take_and_give_back_plain_host_values() {
 
 #[test]
 fn the_scripts_objects_are_reached_by_name() {
-    run_table(&format!("{API}TheScriptsObjectsAreReachedByName"), vec![("forge".to_string(), ())], |_, _| {
+    fact(&format!("{API}TheScriptsObjectsAreReachedByName"), || {
         let script = api_script()?;
         let result = (|| {
             let player = script.create("Game.Player", &[text("Ada"), arg(30i32)]).map_err(|e| e.message().to_string())?;
@@ -262,7 +262,7 @@ fn the_scripts_objects_are_reached_by_name() {
 
 #[test]
 fn a_closure_the_script_hands_back_is_called_from_the_host() {
-    run_table(&format!("{API}AClosureTheScriptHandsBackIsCalledFromTheHost"), vec![("forge".to_string(), ())], |_, _| {
+    fact(&format!("{API}AClosureTheScriptHandsBackIsCalledFromTheHost"), || {
         let script = api_script()?;
         let result = (|| {
             let add = script.call_as::<Rc<dyn ASLInstance>>("Game.Rules.adder", &[arg(7i32)]).map_err(|e| e.message().to_string())?.ok_or("no closure")?;
@@ -275,7 +275,7 @@ fn a_closure_the_script_hands_back_is_called_from_the_host() {
 
 #[test]
 fn host_functions_are_bound_and_can_call_back_into_the_script() {
-    run_table(&format!("{API}HostFunctionsAreBoundAndCanCallBackIntoTheScript"), vec![("forge".to_string(), ())], |_, _| {
+    fact(&format!("{API}HostFunctionsAreBoundAndCanCallBackIntoTheScript"), || {
         let script = api_script()?;
         script.bind("Game.Bridge.twice", Rc::new(|_, a| Ok(Value::int(a[0].bits() * 2))));
         script.bind("Game.Bridge.apply", Rc::new(|context, a| context.invoke(a[0].object(), &a[1..2]).map_err(HostException::from)));
@@ -290,7 +290,7 @@ fn host_functions_are_bound_and_can_call_back_into_the_script() {
 
 #[test]
 fn what_the_script_throws_arrives_as_an_asl_exception() {
-    run_table(&format!("{API}WhatTheScriptThrowsArrivesAsAnASLException"), vec![("forge".to_string(), ())], |_, _| {
+    fact(&format!("{API}WhatTheScriptThrowsArrivesAsAnASLException"), || {
         let script = api_script()?;
         let result = (|| {
             let thrown = script.call("Game.Rules.fail", &[]).err().ok_or("it did not throw")?;

@@ -41,6 +41,9 @@ internal static class ForgeJSONPlans
     /// <summary>Forgets the classes' plans: a script is gone, and its classes' numbers are free for others.</summary>
     public static void Forget() => Plans.Clear();
 
+    /// <summary>Drops the key lookup when a generated type has been reclaimed.</summary>
+    public static void ForgetShapes() => Shapes.Clear();
+
     /// <summary>A class's plan, by its number.</summary>
     public static JSONPlan Of(int id)
     {
@@ -77,7 +80,7 @@ internal static class ForgeJSONPlans
         return new JSONPlan(fields, layout.Shapes.Length, At("items"), At("_count"));
     }
 
-    private sealed class SameKeys : IEqualityComparer<List<(string Name, ASLType Type)>>
+    internal sealed class SameKeys : IEqualityComparer<List<(string Name, ASLType Type)>>
     {
         public bool Equals(List<(string Name, ASLType Type)>? a, List<(string Name, ASLType Type)>? b)
         {

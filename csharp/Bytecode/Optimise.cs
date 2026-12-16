@@ -39,16 +39,49 @@ public static class Optimise
         changed += FoldImmediates(function);
         changed += FoldConstantBranches(function);
         changed += MergeBlocks(function);
+        changed += PartialEscape.Run(function);
         changed += ReuseExpressions(function);
-        changed += FoldNumericConstants(function);
+        changed += ReferenceFacts.Run(function);
+        changed += KnownBits.Run(function);
+        int numeric = FoldNumericConstants(function);
+        changed += numeric;
         changed += FoldConstantBranches(function);
         changed += MergeBlocks(function);
-        changed += HoistLoopInvariants(function);
+
+        // A known index or allocation size can expose a reference operation, whose
+        // answer can itself drive control flow. Allow one bounded round of feedback.
+        if (numeric != 0)
+        {
+            int observations = ReferenceFacts.Run(function);
+            if (observations != 0)
+            {
+                changed += observations + FoldNumericConstants(function);
+                changed += FoldConstantBranches(function);
+                changed += MergeBlocks(function);
+            }
+        }
+
+        int threaded = JumpThreading.Run(function);
+        if (threaded != 0)
+        {
+            // Redirecting one input of a short-circuit expression can leave its
+            // temporary with only one writer. Forward that value and recheck guards.
+            changed += threaded + DeadCode.Run(function);
+            changed += ReuseExpressions(function);
+            changed += FoldNumericConstants(function);
+            changed += FoldConstantBranches(function);
+            changed += MergeBlocks(function);
+        }
 
         changed += DropZeroStoresIntoNew(function);
         changed += ReuseLoads(function);
         changed += PromoteSlotReads(function);
+        changed += DeadCode.Run(function);
+        changed += HoistLoopInvariants(function);
         changed += PromoteSlotWrites(function);
+        changed += ShortcutBranches(function);
+        // Once stores disappear, both arms may lead directly to the same block.
+        changed += CollapseIdenticalBranches(function);
 
         // Last two: they consume what the passes above leave, and rewrite nothing those would look
         // at again.
@@ -96,73 +129,51 @@ public static class Optimise
         ArgumentNullException.ThrowIfNull(function);
 
         var constants = new Dictionary<int, BytecodeOperand>();
-
+        HashSet<int>? nulls = null;
         foreach (BytecodeBlock block in function.Blocks)
         {
-            foreach (BytecodeInstruction instruction in block.Instructions)
+            foreach (BytecodeInstruction ip in block.Instructions)
             {
-                if (!instruction.HasResult || instruction.ResultIsSlot)
+                if (!ip.HasResult || ip.ResultIsSlot) continue;
+                switch (ip.Op)
                 {
-                    continue;
-                }
-
-                if (instruction.Op == Op.ConstInt
-                    && instruction.IntConstant is >= int.MinValue and <= int.MaxValue)
-                {
-                    constants[instruction.Result] = BytecodeOperand.Immediate(instruction.IntConstant);
-                }
-                else if (instruction.Op == Op.ConstBool)
-                {
-                    constants[instruction.Result] = BytecodeOperand.Immediate(instruction.IntConstant);
-                }
-                else if (instruction.Op == Op.ConstFloat)
-                {
-                    constants[instruction.Result] =
-                        BytecodeOperand.ImmediateReal(instruction.FloatConstant);
+                    case Op.ConstBool:
+                    case Op.ConstInt when ip.IntConstant is >= int.MinValue and <= int.MaxValue:
+                        constants[ip.Result] = BytecodeOperand.Immediate(ip.IntConstant);
+                        break;
+                    case Op.ConstFloat:
+                        constants[ip.Result] = BytecodeOperand.ImmediateReal(ip.FloatConstant);
+                        break;
+                    case Op.ConstNull:
+                        (nulls ??= []).Add(ip.Result);
+                        break;
                 }
             }
         }
 
-        // A null only compared to (`node.left == null`): the word 0 in the compare, not a register made
-        // null first. Only there: a null stored, passed or returned keeps its instruction.
-        var nulls = new Dictionary<int, BytecodeOperand>();
-        foreach (BytecodeBlock block in function.Blocks)
+        // Only equality tests can use the zero word in place of a null reference.
+        if (nulls != null)
         {
-            foreach (BytecodeInstruction instruction in block.Instructions)
+            foreach (BytecodeBlock block in function.Blocks)
             {
-                if (instruction.Op == Op.ConstNull && instruction.HasResult && !instruction.ResultIsSlot)
+                if (nulls.Count == 0) break;
+                foreach (BytecodeInstruction ip in block.Instructions)
                 {
-                    nulls[instruction.Result] = BytecodeOperand.Immediate(0);
+                    if (ip.Op is Op.BrEq or Op.BrNe or Op.CmpEq or Op.CmpNe) continue;
+                    foreach (BytecodeOperand operand in ip.Operands)
+                        if (operand.Kind == OperandKind.Register) nulls.Remove(operand.Index);
                 }
             }
+            foreach (int register in nulls) constants[register] = BytecodeOperand.Immediate(0);
         }
 
-        foreach (BytecodeBlock block in function.Blocks)
-        {
-            foreach (BytecodeInstruction instruction in block.Instructions)
-            {
-                if (instruction.Op is Op.BrEq or Op.BrNe or Op.CmpEq or Op.CmpNe)
-                {
-                    continue;
-                }
-
-                foreach (BytecodeOperand operand in instruction.Operands)
-                {
-                    if (operand.Kind == OperandKind.Register)
-                    {
-                        nulls.Remove(operand.Index);
-                    }
-                }
-            }
-        }
-
-        foreach ((int register, BytecodeOperand zero) in nulls)
-        {
-            constants[register] = zero;
-        }
-
+        if (constants.Count == 0) return 0;
         int changed = Rewrite(function, constants);
-        changed += DropUnread(function, constants.Keys);
+        // Every replacement is a literal. No rewrite can introduce a new read
+        // of a replaced register, so its definition can be removed immediately.
+        Predicate<BytecodeInstruction> replaced = ip => ip.HasResult && !ip.ResultIsSlot && constants.ContainsKey(ip.Result);
+        foreach (BytecodeBlock block in function.Blocks)
+            changed += block.Instructions.RemoveAll(replaced);
         return changed;
     }
 
@@ -187,15 +198,9 @@ public static class Optimise
             }
 
             BytecodeInstruction last = block.Instructions[^1];
-            if (last.Op != Op.BrIf || last.Operands[0].Kind != OperandKind.Immediate)
-            {
-                continue;
-            }
-
-            BytecodeOperand taken = last.Operands[0].Constant != 0 ? last.Operands[1] : last.Operands[2];
-            last.Op = Op.Br;
-            last.Operands.Clear();
-            last.Operands.Add(taken);
+            if (last.Op is not (Op.BrIf or Op.Switch) || last.Operands.Count < 2
+                || ConstantValues.Select(last, last.Operands[0]) is not { } taken) continue;
+            ConstantValues.Jump(last, taken);
             changed++;
         }
 
@@ -247,6 +252,75 @@ public static class Optimise
             }
         }
 
+        changed += RemoveUnreachable(function);
+        Renumber(function);
+        return changed;
+    }
+
+    // A chain of nested conditionals can end with one empty join per arm. Keep loop preheaders
+    // until invariant motion is finished, then branch straight to the first useful instruction.
+    private static int ShortcutBranches(BytecodeFunction function)
+    {
+        if (function.Blocks.Count < 3) return 0;
+
+        Dictionary<BytecodeBlock, BytecodeBlock?>? jumps = null;
+        foreach (BytecodeBlock block in function.Blocks)
+        {
+            if (block != function.Blocks[0]
+                && block.Instructions is [{ Op: Op.Br, Unwind: null, Operands: [{ Block: { } target }] }])
+                (jumps ??= new())[block] = target;
+        }
+        if (jumps is null) return 0;
+
+        int changed = 0;
+        var path = new List<BytecodeBlock>();
+        foreach (BytecodeBlock block in function.Blocks)
+        {
+            if (block.Instructions.Count == 0) continue;
+            BytecodeInstruction branch = block.Instructions[^1];
+            // Only ordinary branches participate. Switch tables and exception edges retain
+            // their original targets, even when they share a block with an ordinary branch.
+            if (branch.Op is not (>= Op.Br and <= Op.BrGe or >= Op.BrEqReal and <= Op.BrGeReal)) continue;
+
+            for (int i = 0; i < branch.Operands.Count; i++)
+            {
+                BytecodeBlock? end = branch.Operands[i].Block;
+                // A null link marks the path being walked. A cycle has no destination and
+                // stays intact. Cache the end so shared tails are traversed only once.
+                while (end is not null && jumps.TryGetValue(end, out BytecodeBlock? next))
+                {
+                    path.Add(end);
+                    jumps[end] = null;
+                    end = next;
+                }
+                if (path.Count == 0) continue;
+                foreach (BytecodeBlock step in path) jumps[step] = end;
+                path.Clear();
+                if (end is null || end == block) continue;
+                branch.Operands[i] = BytecodeOperand.ForBlock(end);
+                changed++;
+            }
+        }
+        return changed == 0 ? 0 : changed + RemoveUnreachable(function);
+    }
+
+    private static int CollapseIdenticalBranches(BytecodeFunction function)
+    {
+        int changed = 0;
+        foreach (BytecodeBlock block in function.Blocks)
+        {
+            if (block.Instructions.Count == 0) continue;
+            BytecodeInstruction ip = block.Instructions[^1];
+            if (ip.Op is not (>= Op.BrIf and <= Op.BrGe or >= Op.BrEqReal and <= Op.BrGeReal)
+                || ip.Unwind != null || ip.Operands[^1].Block is not { } target || ip.Operands[^2].Block != target) continue;
+            ConstantValues.Jump(ip, target);
+            changed++;
+        }
+        return changed == 0 ? 0 : changed + MergeBlocks(function) + DeadCode.Run(function);
+    }
+
+    private static int RemoveUnreachable(BytecodeFunction function)
+    {
         // Remove an entire unreachable region together. Counting mentions alone leaves its
         // downstream blocks behind, possibly reading registers defined in a block just removed
         // (especially a landing pad followed by finally/rethrow blocks).
@@ -264,16 +338,7 @@ public static class Optimise
                 if (ip.Unwind is { } unwind) pending.Push(unwind);
             }
         }
-        for (int i = function.Blocks.Count - 1; i > 0; i--)
-        {
-            if (!reachable.Contains(function.Blocks[i]))
-            {
-                function.Blocks.RemoveAt(i);
-                changed++;
-            }
-        }
-
-        return changed;
+        return function.Blocks.RemoveAll(block => !reachable.Contains(block));
     }
 
     /// <summary>Deletes a load an earlier load in the same block already answered.</summary>
@@ -344,11 +409,7 @@ public static class Optimise
                 {
                     // A call can do anything, and a store through an address names a place the
                     // instruction does not say. Both mean everything held is now a guess.
-                    case Op.Call:
-                    case Op.CallVirt:
-                    case Op.CallIface:
-                    case Op.Invoke:
-                    case Op.CallDelegate:
+                    case var op when Ops.MayCall(op):
                     case Op.New:
                     case Op.Store:
                         statics.Clear();
@@ -514,10 +575,8 @@ public static class Optimise
     /// and every read of one is its own instruction. A slot operand is that same read, done by the
     /// instruction that wanted the value.
     /// <para>
-    /// Conservative on purpose. A slot operand reads the slot when <em>its</em> instruction runs,
-    /// while a load read it when the load ran, and those agree only if nothing wrote the slot in
-    /// between — so the rewrite happens only for a value used exactly once, in the same block, with
-    /// nothing that could write a slot between the two. Everything else keeps its load.
+    /// A load takes a snapshot. Its consumers can read a slot directly only if all of them run
+    /// before a possible write, in the same block. Multiple uses are restricted to numeric values.
     /// </para>
     /// </remarks>
     public static int PromoteSlotReads(BytecodeFunction function)
@@ -537,7 +596,8 @@ public static class Optimise
                 if (load.Op != Op.Load
                     || !load.HasResult
                     || load.ResultIsSlot
-                    || uses.GetValueOrDefault(load.Result) != 1
+                    || !uses.TryGetValue(load.Result, out int remaining)
+                    || (remaining > 1 && !load.Type.IsNumeric)
                     || load.Operands.Count != 1
                     || load.Operands[0].Kind != OperandKind.Register
                     || !allocas.TryGetValue(load.Operands[0].Index, out int slot))
@@ -545,39 +605,25 @@ public static class Optimise
                     continue;
                 }
 
-                // Where it is used, and whether anything between could have written the slot.
-                int at = -1;
-                for (int j = i + 1; j < block.Instructions.Count; j++)
+                // Check every use before rewriting any. A previous pass may already have
+                // folded a store into the destination of an arithmetic instruction.
+                int last = i;
+                while (remaining > 0 && last + 1 < block.Instructions.Count)
                 {
-                    BytecodeInstruction later = block.Instructions[j];
-                    if (later.Operands.Any(o => o.Kind == OperandKind.Register && o.Index == load.Result))
-                    {
-                        at = j;
-                        break;
-                    }
-
-                    if (Writes(later.Op))
-                    {
-                        break;
-                    }
+                    BytecodeInstruction later = block.Instructions[++last];
+                    foreach (BytecodeOperand input in later.Operands)
+                        if (input.Kind == OperandKind.Register && input.Index == load.Result) remaining--;
+                    if ((later.ResultIsSlot && later.Result == slot) || Writes(later.Op)) break;
                 }
+                if (remaining != 0) continue;
 
-                if (at < 0)
+                var operand = BytecodeOperand.Slot(slot, load.Type.Width == 0 ? 8 : load.Type.Width, load.Type.IsFloat);
+                for (int j = i + 1; j <= last; j++)
                 {
-                    continue;
-                }
-
-                var operand = BytecodeOperand.Slot(
-                    slot, load.Type.Width == 0 ? 8 : load.Type.Width, load.Type.IsFloat);
-
-                BytecodeInstruction user = block.Instructions[at];
-                for (int k = 0; k < user.Operands.Count; k++)
-                {
-                    if (user.Operands[k].Kind == OperandKind.Register
-                        && user.Operands[k].Index == load.Result)
-                    {
-                        user.Operands[k] = operand;
-                    }
+                    List<BytecodeOperand> inputs = block.Instructions[j].Operands;
+                    for (int k = 0; k < inputs.Count; k++)
+                        if (inputs[k].Kind == OperandKind.Register && inputs[k].Index == load.Result)
+                            inputs[k] = operand;
                 }
 
                 block.Instructions.RemoveAt(i);
@@ -684,7 +730,7 @@ public static class Optimise
             // the comparison separate if anything in between might have changed one of them.
             if (compare.Operands.Any(o => o.Kind == OperandKind.Slot)
                 && block.Instructions.Skip(at + 1).Take(block.Instructions.Count - at - 2)
-                    .Any(ip => ip.ResultIsSlot || Writes(ip.Op) || ip.Op is Op.DynamicCall or Op.DynamicInvoke or Op.IteratorClose))
+                    .Any(ip => ip.ResultIsSlot || Writes(ip.Op)))
             {
                 continue;
             }
@@ -776,10 +822,8 @@ public static class Optimise
     /// may write through a reference the caller handed it, and a slot write because a slot operand is
     /// read where it appears rather than where the load was.
     /// </remarks>
-    private static bool Writes(Op op) => op is Op.Store or Op.StructStore
-        or Op.FieldStore or Op.StaticStore or Op.ArrayStore
-        or Op.Call or Op.CallVirt or Op.CallIface or Op.Invoke or Op.CallDelegate
-        or Op.New or Op.DynamicSet or Op.DynamicIndexSet;
+    private static bool Writes(Op op) => Ops.MayCall(op) || op is Op.Store or Op.StructStore
+        or Op.FieldStore or Op.StaticStore or Op.ArrayStore or Op.New;
 
     /// <summary>Which of the three tables a load's answer belongs in.</summary>
     /// <param name="op">The load.</param>
@@ -944,7 +988,7 @@ public static class Optimise
         return mentions;
     }
 
-    private static int Rewrite(BytecodeFunction function, Dictionary<int, BytecodeOperand> replacements)
+    internal static int Rewrite(BytecodeFunction function, Dictionary<int, BytecodeOperand> replacements)
     {
         if (replacements.Count == 0)
         {
@@ -972,33 +1016,16 @@ public static class Optimise
     }
 
     /// <summary>Deletes the instructions that defined registers nothing reads any more.</summary>
-    private static int DropUnread(BytecodeFunction function, IEnumerable<int> candidates)
+    private static int DropUnread(BytecodeFunction function, ICollection<int> candidates)
     {
-        var dead = new HashSet<int>(candidates);
-        if (dead.Count == 0)
-        {
-            return 0;
-        }
-
+        if (candidates.Count == 0) return 0;
         Dictionary<int, int> uses = CountRegisterUses(function);
+        Predicate<BytecodeInstruction> unread = ip => ip.HasResult && !ip.ResultIsSlot
+            && candidates.Contains(ip.Result) && !uses.ContainsKey(ip.Result);
+
         int changed = 0;
-
         foreach (BytecodeBlock block in function.Blocks)
-        {
-            for (int i = block.Instructions.Count - 1; i >= 0; i--)
-            {
-                BytecodeInstruction instruction = block.Instructions[i];
-                if (instruction.HasResult
-                    && !instruction.ResultIsSlot
-                    && dead.Contains(instruction.Result)
-                    && uses.GetValueOrDefault(instruction.Result) == 0)
-                {
-                    block.Instructions.RemoveAt(i);
-                    changed++;
-                }
-            }
-        }
-
+            changed += block.Instructions.RemoveAll(unread);
         return changed;
     }
 

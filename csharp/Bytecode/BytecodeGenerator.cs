@@ -339,6 +339,8 @@ public sealed partial class BytecodeGenerator
 
         // Small callees copied into their callers, once every function is final
         Inline.Run(_module);
+        ReturnFacts.Run(_module);
+        ScriptLocals.Run(_module);
     }
 
     /// <summary>Generates one body, however many functions it turns out to be.</summary>

@@ -1,7 +1,5 @@
 using System.Collections.Concurrent;
-using System.Text;
 using System.Text.Json.Nodes;
-using ASL;
 using ASL.Semantics;
 using ASL.Syntax;
 
@@ -967,17 +965,6 @@ internal static partial class Program
             return i + 1;
         }
         return 0;
-    }
-
-    // The type of the expression that ends at a dot: itself, or, for `(...)`, what is inside the brackets (they are not
-    // an expression of their own)
-    private static ASLType? TypedBefore(Analysis analysis, string path, string source, int dot)
-    {
-        if (analysis.Types.Where(t => t.Path == path && t.End == dot).OrderByDescending(t => t.End - t.Start).Cast<Typed?>().FirstOrDefault() is { } whole) return whole.Type;
-        if (dot > 0 && source[dot - 1] == ')' && Matching(source, dot - 1) is int open && open >= 0
-            && analysis.Types.Where(t => t.Path == path && t.Start > open && t.End < dot).OrderByDescending(t => t.End - t.Start).Cast<Typed?>().FirstOrDefault() is { } inner)
-            return inner.Type;
-        return null;
     }
 
     // The '(' or '[' a ')' or ']' at `close` closes, or -1

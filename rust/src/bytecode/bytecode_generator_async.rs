@@ -115,9 +115,8 @@ impl<'a> BytecodeGenerator<'a> {
             );
         }
 
-        let mut index = if has_receiver { 1 } else { 0 };
         let slots = info.slots();
-        for parameter in method.parameters() {
+        for (index, parameter) in (i32::from(has_receiver)..).zip(method.parameters()) {
             let named = Symbol::Parameter(parameter.clone());
             if let Some(slot) = slots.iter().find(|slot| slot.captured == named) {
                 let parameter_type = self.type_of(Some(&parameter.r#type()));
@@ -128,8 +127,6 @@ impl<'a> BytecodeGenerator<'a> {
                     &[machine.clone(), BytecodeOperand::parameter(index)],
                 );
             }
-
-            index += 1;
         }
 
         let result = info.result();

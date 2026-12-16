@@ -1,8 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
 use super::bytecode_instruction::{BytecodeFunction, BytecodeOperand, OperandKind};
+use super::bytecode_type::BytecodeType;
 use super::common_expressions::{CommonExpressions, Dominance, Location};
-use super::op::Op;
+use super::numeric_locals::NumericLocals;
+use super::op::{Op, Ops};
+
+struct Local {
+    r#type: BytecodeType,
+    writes: Vec<usize>,
+}
 
 /// Moves nontrapping scalar calculations out of natural loops with a plain preheader.
 pub(crate) struct LoopInvariants;
@@ -75,6 +82,13 @@ impl LoopInvariants {
             }
         }
 
+        if loops.is_empty() {
+            return 0;
+        }
+
+        let locals = Self::collect_writes(function);
+        let mut stable_slots = HashMap::new();
+
         // Smallest first, and a stable sort: equal sizes keep the order their headers have
         loops.sort_by_key(|(_, blocks)| blocks.len());
 
@@ -97,22 +111,18 @@ impl LoopInvariants {
                 }
             }
 
-            let calls = blocks.iter().any(|&b| {
-                function.blocks[b].borrow().instructions.iter().any(|ip| {
-                    matches!(
-                        ip.op,
-                        Op::Call
-                            | Op::CallVirt
-                            | Op::CallIface
-                            | Op::CallDelegate
-                            | Op::DynamicCall
-                            | Op::DynamicInvoke
-                            | Op::IteratorClose
-                    )
-                })
-            });
+            let calls = blocks.iter().any(|&b| function.blocks[b].borrow().instructions.iter().any(|ip| Ops::may_call(ip.op)));
             if calls {
                 continue;
+            }
+
+            // An outer counter can be constant for the inner loop. Its value must already exist
+            // on every path to the preheader, even when the inner body never executes.
+            stable_slots.clear();
+            for (&slot, local) in &locals {
+                if !local.writes.iter().any(|b| blocks.contains(b)) && local.writes.iter().any(|&b| flow.dominates(b, preheader)) {
+                    stable_slots.insert(slot, &local.r#type);
+                }
             }
 
             let mut definitions: HashMap<i32, Location> = HashMap::new();
@@ -132,6 +142,9 @@ impl LoopInvariants {
             };
             let stable = |operand: &BytecodeOperand, moved: &HashSet<i32>| match operand.kind() {
                 OperandKind::Immediate | OperandKind::ImmediateReal | OperandKind::Parameter => true,
+                OperandKind::Slot => stable_slots
+                    .get(&operand.index())
+                    .is_some_and(|ty| operand.width() == ty.width() && operand.is_float() == ty.is_float()),
                 OperandKind::Register => {
                     moved.contains(&operand.index())
                         || definitions.get(&operand.index()).is_some_and(|definition| {
@@ -181,5 +194,37 @@ impl LoopInvariants {
         }
 
         changed
+    }
+
+    // Ignore locals with a promoted write. Only ordinary stores are considered when
+    // proving a write dominates the preheader of a possibly empty inner loop.
+    fn collect_writes(function: &BytecodeFunction) -> HashMap<i32, Local> {
+        let slots = NumericLocals::find(function);
+        let mut locals = HashMap::new();
+        if slots.is_empty() {
+            return locals;
+        }
+        for ip in &function.blocks[0].borrow().instructions {
+            if ip.op != Op::Alloca {
+                break;
+            }
+            if let Some(&slot) = slots.get(&ip.result) {
+                locals.insert(slot, Local { r#type: ip.r#type.clone(), writes: Vec::new() });
+            }
+        }
+
+        for (b, block) in function.blocks.iter().enumerate() {
+            for ip in &block.borrow().instructions {
+                if ip.has_result() && ip.result_is_slot {
+                    locals.remove(&ip.result);
+                }
+                if ip.op == Op::Store && ip.operands.len() == 2 && ip.operands[1].kind() == OperandKind::Register {
+                    if let Some(local) = slots.get(&ip.operands[1].index()).and_then(|slot| locals.get_mut(slot)) {
+                        local.writes.push(b);
+                    }
+                }
+            }
+        }
+        locals
     }
 }

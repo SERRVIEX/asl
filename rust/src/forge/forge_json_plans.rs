@@ -64,6 +64,12 @@ impl ForgeJSONPlans {
         unsafe { (*STATICS.get()).plans.clear() }
     }
 
+    /// Drops the key lookup when a generated type has been reclaimed.
+    pub unsafe fn forget_shapes() {
+        (*STATICS.get()).shapes.clear();
+        (*STATICS.get()).count = 0;
+    }
+
     /// A class's plan, by its number.
     pub unsafe fn of(id: i32) -> Rc<JsonPlan> {
         if let Some(plan) = (*STATICS.get()).plans.get(&id) {
@@ -101,23 +107,26 @@ impl ForgeJSONPlans {
     }
 
     /// The object type with these keys in this order, if it was made before.
-    pub unsafe fn known_shape(keys: &Keys) -> Option<ASLType> {
+    pub unsafe fn known_shape(keys: &[(&[u16], ASLType)]) -> Option<ASLType> {
         let alike = (*STATICS.get()).shapes.get(&Self::hash(keys))?;
-        alike.iter().find(|(known, _)| known == keys).map(|(_, shape)| shape.clone())
+        alike.iter().find(|(known, _)| {
+            known.len() == keys.len() && known.iter().zip(keys).all(|((n, t), (name, ty))| n.as_slice() == *name && t == ty)
+        }).map(|(_, shape)| shape.clone())
     }
 
     /// Remembers the object type these keys make.
-    pub unsafe fn keep_shape(keys: Keys, shape: ASLType) {
+    pub unsafe fn keep_shape(keys: &[(&[u16], ASLType)], shape: ASLType) {
         let statics = &mut *STATICS.get();
         if statics.count >= MOST_SHAPES {
             statics.shapes.clear();
             statics.count = 0;
         }
         statics.count += 1;
-        statics.shapes.entry(Self::hash(&keys)).or_default().push((keys, shape));
+        let owned = keys.iter().map(|(name, ty)| (name.to_vec(), ty.clone())).collect();
+        statics.shapes.entry(Self::hash(keys)).or_default().push((owned, shape));
     }
 
-    fn hash(keys: &Keys) -> u64 {
+    fn hash(keys: &[(&[u16], ASLType)]) -> u64 {
         let mut hasher = DefaultHasher::new();
         keys.hash(&mut hasher);
         hasher.finish()

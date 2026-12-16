@@ -5,6 +5,6 @@
     <AssemblyName>minimal-control</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="Protocol.cs;NativeWorkload.cs;GlobalUsings.cs;../csharp/NBody.cs" />
+    <Compile Include="Protocol.cs;NativeWorkload.cs;../csharp/NBody.cs" />
   </ItemGroup>
 </Project>

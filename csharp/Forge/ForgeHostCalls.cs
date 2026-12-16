@@ -10,9 +10,8 @@ using ASL.Semantics;
 /// <summary>Calls from Forge into functions a host binds: files, the network, its own natives.</summary>
 /// <remarks>
 /// <para>
-/// Looked up when called, as the interpreter looks them up, in the host functions of the context the
-/// module runs in (<see cref="ForgeModule.Context"/>), so the same code runs under hosts that offer
-/// different things. Nothing bound is a <c>NotImplementedException</c>, "'name' has no body".
+/// Each site resolves its binding in the current module context. Changing the host or adding an
+/// overload invalidates the cached slot. A missing binding raises <c>NotImplementedException</c>.
 /// </para>
 /// <para>
 /// The arguments become the runtime's values (<see cref="ForgeValues"/>) and the result comes back the
@@ -84,13 +83,14 @@ internal static unsafe class ForgeHostCalls
     {
         HostSite site = Sites[(int)ip->D]!;
         ScriptContext? context = Contexts.GetValueOrDefault(site.Module);
-        HostFunction? function = context?.Host.Find(site.Name, site.Words.Length);
+        HostFunction? function = context?.Host.Resolve(site.Name, site.Words.Length, ref site.Binding);
         if (function is null)
         {
             return ForgeExceptions.Raise(ip, f, "System.NotImplementedException", $"'{site.Name}' has no body");
         }
 
-        var arguments = new Value[site.Words.Length];
+        // Hosts may retain a nonempty argument array across calls.
+        Value[] arguments = site.Words.Length == 0 ? Array.Empty<Value>() : new Value[site.Words.Length];
         for (int i = 0; i < arguments.Length; i++)
         {
             ulong word = f[site.Words[i]];
@@ -150,5 +150,8 @@ internal static unsafe class ForgeHostCalls
         return ip + 1;
     }
 
-    private sealed record HostSite(int Module, string Name, int[] Words, int[] Kinds, int Result, ASLType Type);
+    private sealed record HostSite(int Module, string Name, int[] Words, int[] Kinds, int Result, ASLType Type)
+    {
+        public HostFunctions.Binding Binding;
+    }
 }

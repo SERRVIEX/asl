@@ -265,15 +265,12 @@ impl<'a> BytecodeGenerator<'a> {
         let destructured = statement.destructured_fields();
         let locals = statement.locals();
         if !destructured.is_empty() {
-            for i in 0..locals.len() {
-                let Some(Some(field)) = destructured.get(i) else {
-                    continue;
-                };
-
-                let declared = locals[i].r#type();
+            for (local, field) in locals.iter().zip(destructured.iter()) {
+                let Some(field) = field else { continue };
+                let declared = local.r#type();
                 let value = self.builder.load_from(&Place::of_field(element.clone(), field.clone()), Some(&declared));
                 let local_type = self.type_of(Some(&declared));
-                self.store_loop_local(&locals[i], local_type, value);
+                self.store_loop_local(local, local_type, value);
             }
 
             return;

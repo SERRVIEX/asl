@@ -43,7 +43,7 @@ if not args.only_asl:
     command = ["dotnet", str(compiler), "/nologo", "/target:exe", "/optimize+", "/checked-",
         "/nullable:enable", "/langversion:12", "/nostdlib+", "/deterministic+", "/out:" + str(mono_out)]
     command += ["/reference:" + str(refs / (name + ".dll")) for name in ["mscorlib", "System", "System.Core"]]
-    command += [str(ROOT / name) for name in ["Protocol.cs", "NativeWorkload.cs", "GlobalUsings.cs", "../csharp/NBody.cs"]]
+    command += [str(ROOT / name) for name in ["Protocol.cs", "NativeWorkload.cs", "../csharp/NBody.cs"]]
     commands.append(command)
     subprocess.run(command, check=True)
 build_dotnet("ASLHost.csproj", "asl", ["-p:ASLRuntimePath=" + str(runtime)])

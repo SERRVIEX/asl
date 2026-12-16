@@ -514,12 +514,11 @@ public sealed partial class Binder
         SpillAwaits(body);
         anonymous.Locals.AddRange(_allLocals.Skip(before));
 
-        if (_trial > 0 || _type is null)
+        if (_trial > 0 || _type is null || anonymous.ClosureType is not { } closureType)
         {
             return;
         }
 
-        TypeSymbol closureType = anonymous.ClosureType;
         var machine = new TypeSymbol($"{closureType.Name}$async", AggregateKind.Class)
         {
             Container = _type,

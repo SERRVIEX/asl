@@ -385,6 +385,11 @@ public static class Ops
     /// <returns>Whether it is a terminator.</returns>
     public static bool IsTerminator(Op op) => Table[(int)op].IsTerminator;
 
+    /// <summary>Whether an instruction can run user code, including implicit callbacks.</summary>
+    internal static bool MayCall(Op op) => op is Op.Call or Op.CallVirt or Op.CallIface or Op.CallDelegate or Op.Invoke
+        or Op.IteratorClose or Op.DynamicCall or Op.DynamicInvoke or Op.DynamicGet or Op.DynamicSet
+        or Op.DynamicIndexGet or Op.DynamicIndexSet or Op.DynamicBinary or Op.ObjectSpread or Op.StringOf;
+
     /// <summary>
     /// Whether the result is a <c>bool</c> while the instruction's type names what it compared.
     /// </summary>

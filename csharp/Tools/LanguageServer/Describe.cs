@@ -1,5 +1,4 @@
 using System.Text;
-using ASL;
 using ASL.Semantics;
 using ASL.Syntax;
 using AslSymbolKind = ASL.Semantics.SymbolKind;

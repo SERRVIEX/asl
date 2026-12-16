@@ -233,9 +233,7 @@ impl ForgeLibrary {
             (String::new(), String::new(), "/".to_string(), String::new(), String::new());
         let mut port: i32 = 0;
         let mut ok = false;
-        let at = rest.find("://");
-        if !rest.is_empty() && at.is_some() {
-            let at = at.unwrap();
+        if let Some(at) = rest.find("://") {
             scheme = to_lower_invariant(&rest[..at]);
             rest = rest[at + 3..].to_string();
             if let Some(hash) = rest.find('#') {
@@ -733,7 +731,7 @@ impl<'a> Parser<'a> {
         self.at += 1;
         match c {
             0x28 => self.group(options),
-            0x5B => self.class(options).map(|set| Node::Class(Arc::new(set), options.ignore_case)),
+            0x5B => self.class().map(|set| Node::Class(Arc::new(set), options.ignore_case)),
             0x2E => Ok(Node::Any(options.singleline)),
             0x5E => Ok(Node::Assert(if options.multiline { Anchor::LineStart } else { Anchor::Start })),
             0x24 => Ok(Node::Assert(if options.multiline { Anchor::LineEnd } else { Anchor::End })),
@@ -881,7 +879,7 @@ impl<'a> Parser<'a> {
                     return self.error("Missing control character.");
                 };
                 self.at += 1;
-                (control & 0x1F)
+                control & 0x1F
             }
             '0' => {
                 let mut value = 0u16;
@@ -971,7 +969,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn class(&mut self, options: &Options) -> Result<ClassSet, String> {
+    fn class(&mut self) -> Result<ClassSet, String> {
         let negated = self.eat('^');
         let mut set = ClassSet { negated, ranges: Vec::new(), predicates: Vec::new(), subtract: None };
         let mut first = true;
@@ -988,7 +986,7 @@ impl<'a> Parser<'a> {
             // Subtraction: [a-z-[aeiou]]
             if c == '-' as u16 && self.pattern.get(self.at + 1) == Some(&('[' as u16)) {
                 self.at += 2;
-                set.subtract = Some(Arc::new(self.class(options)?));
+                set.subtract = Some(Arc::new(self.class()?));
                 if !self.eat(']') {
                     return self.error("A subtraction must be the last element in a character class.");
                 }

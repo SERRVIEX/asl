@@ -444,12 +444,4 @@ internal static unsafe partial class ForgeLibrary
 
         return array;
     }
-
-    // An empty any[] (or one of a length, nulls)
-    private static ulong* NewAnys(ulong* f, int length)
-    {
-        ulong* array = Sweeper.Allocate(f, 2 + length, Sweeper.Header(Sweeper.KindArray, ForgeArrays.Info(TypeKind.Any)));
-        array[1] = (ulong)length;
-        return array;
-    }
 }

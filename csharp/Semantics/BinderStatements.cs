@@ -908,7 +908,7 @@ public sealed partial class Binder
 
         // `foreach (const [key, value] in Object.entries(o))`: an element that is a tuple, an array or an any is taken
         // apart as `const [key, value] = element;` would take it, first thing in the body
-        Statement body = syntax.Body;
+        Statement? body = syntax.Body;
         if (syntax.IsDestructuring && elementType is ArrayType or { Kind: TypeKind.Any } && syntax.Body is not null)
         {
             string held = $"$element{_elements++}";

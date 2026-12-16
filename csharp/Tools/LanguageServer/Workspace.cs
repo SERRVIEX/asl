@@ -1,5 +1,4 @@
 using System.Reflection;
-using ASL;
 using ASL.Semantics;
 
 namespace ASL.LanguageServer;

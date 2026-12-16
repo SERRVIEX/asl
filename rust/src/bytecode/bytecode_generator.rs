@@ -460,6 +460,8 @@ impl<'a> BytecodeGenerator<'a> {
 
         // Small callees copied into their callers, once every function is final
         Inline::run(self.module);
+        super::return_facts::run(self.module);
+        super::script_locals::run(self.module);
     }
 
     fn want(&mut self, reach: &mut Reach, bodies: &HashMap<MethodSymbol, BoundBlock>, method: &MethodSymbol) {

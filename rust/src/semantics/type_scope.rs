@@ -251,9 +251,6 @@ impl TypeScope {
                 let made = self.compilation.object_type(&fields, self.r#type.clone(), Some(self.file()));
                 types.aggregate(&made, &[]).into()
             }
-
-            #[allow(unreachable_patterns)]
-            _ => types.error(),
         }
     }
 

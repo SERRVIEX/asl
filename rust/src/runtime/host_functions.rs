@@ -124,24 +124,61 @@ impl std::error::Error for HostException {}
 /// registered by default beyond the pure ones — arithmetic, a clock, a bit mixer — because a host
 /// that wants a script to touch its filesystem should have to say so.
 ///
-/// Binding takes `&self` (the tables are `RefCell`s): a context hands out its table shared, and a
-/// host function may bind more while a script runs.
+/// A host function may bind more functions while a script runs. All table borrows end before
+/// the callback executes.
 pub struct HostFunctions {
-    bound: RefCell<HashMap<String, HostFunction>>,
-    overloads: RefCell<HashMap<(String, i32), HostFunction>>,
+    bindings: RefCell<Bindings>,
+}
+
+#[derive(Default)]
+struct Bindings {
+    bound: HashMap<String, usize>,
+    overloads: HashMap<i32, HashMap<String, usize>>,
+    functions: Vec<HostFunction>,
+    identity: Option<Rc<()>>,
+}
+
+// The token identifies this table and its set of names and arities. The site holds neither
+// the context nor a callback alive when the host replaces its bindings.
+pub(crate) struct HostBinding {
+    identity: Rc<()>,
+    slot: usize,
+}
+
+impl Bindings {
+    fn slot(&self, name: &str, arity: i32) -> Option<usize> {
+        self.overloads.get(&arity).and_then(|group| group.get(name)).or_else(|| self.bound.get(name)).copied()
+    }
+
+    fn bind(&mut self, name: &str, arity: Option<i32>, implementation: HostFunction) -> Option<HostFunction> {
+        let slots = match arity {
+            Some(n) => self.overloads.entry(n).or_default(),
+            None => &mut self.bound,
+        };
+        if let Some(&slot) = slots.get(name) {
+            return Some(std::mem::replace(&mut self.functions[slot], implementation));
+        }
+
+        // A new overload can take precedence over a name-only binding at an existing site.
+        slots.insert(name.to_owned(), self.functions.len());
+        self.functions.push(implementation);
+        self.identity = None;
+        None
+    }
 }
 
 impl HostFunctions {
     /// Creates a table with the pure functions already in it.
     pub fn new() -> HostFunctions {
-        let host = HostFunctions { bound: RefCell::new(HashMap::new()), overloads: RefCell::new(HashMap::new()) };
+        let host = HostFunctions { bindings: RefCell::new(Bindings::default()) };
         host.bind_standard();
         host
     }
 
     /// Binds one function: `qualified_name` the method's qualified name, as the script declares it.
     pub fn bind(&self, qualified_name: &str, implementation: HostFunction) {
-        self.bound.borrow_mut().insert(qualified_name.to_string(), implementation);
+        // Release the replaced callback after the borrow, in case its destructor calls the host.
+        let _previous = self.bindings.borrow_mut().bind(qualified_name, None, implementation);
     }
 
     /// Binds one of several methods sharing a name: `arity` how many arguments it takes, the receiver counted.
@@ -151,12 +188,14 @@ impl HostFunctions {
     /// reading a property would assign to it, so anything with an overload set says how many
     /// arguments it wanted.
     pub fn bind_arity(&self, qualified_name: &str, arity: i32, implementation: HostFunction) {
-        self.overloads.borrow_mut().insert((qualified_name.to_string(), arity), implementation);
+        let _previous = self.bindings.borrow_mut().bind(qualified_name, Some(arity), implementation);
     }
 
     /// Finds a function, or null when nothing bound it.
     pub fn find(&self, qualified_name: &str) -> Option<HostFunction> {
-        self.bound.borrow().get(qualified_name).cloned()
+        let bindings = self.bindings.borrow();
+        let slot = *bindings.bound.get(qualified_name)?;
+        Some(bindings.functions[slot].clone())
     }
 
     /// Finds the one of that name taking this many arguments (the receiver counted), or null when nothing bound it.
@@ -164,11 +203,24 @@ impl HostFunctions {
     /// The count is tried first and the bare name second, so a host that bound one function under a
     /// name it knows is unique keeps working without saying how many arguments it takes.
     pub fn find_arity(&self, qualified_name: &str, arity: i32) -> Option<HostFunction> {
-        if let Some(found) = self.overloads.borrow().get(&(qualified_name.to_string(), arity)) {
-            return Some(found.clone());
+        let bindings = self.bindings.borrow();
+        let slot = bindings.slot(qualified_name, arity)?;
+        Some(bindings.functions[slot].clone())
+    }
+
+    /// Resolves a fixed call site against the current host and overload set.
+    pub(crate) fn resolve(&self, name: &str, arity: i32, cache: &mut Option<HostBinding>) -> Option<HostFunction> {
+        let mut bindings = self.bindings.borrow_mut();
+        if let (Some(identity), Some(binding)) = (&bindings.identity, &*cache) {
+            if Rc::ptr_eq(identity, &binding.identity) {
+                return Some(bindings.functions[binding.slot].clone());
+            }
         }
 
-        self.find(qualified_name)
+        let slot = bindings.slot(name, arity)?;
+        let identity = bindings.identity.get_or_insert_with(|| Rc::new(())).clone();
+        *cache = Some(HostBinding { identity, slot });
+        Some(bindings.functions[slot].clone())
     }
 
     pub(crate) fn argument(arguments: &[Value], index: i32) -> Value {

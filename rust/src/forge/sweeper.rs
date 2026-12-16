@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
+use crate::forge::forge_arrays::ForgeArrays;
 use crate::forge::forge_foreign::ForgeForeign;
+use crate::forge::forge_json_objects::ShapeSweep;
 use crate::forge::forge_limits::ForgeLimits;
 use crate::forge::forge_properties::ForgeProperties;
 use crate::forge::forge_roots::ForgeRoots;
@@ -293,6 +295,15 @@ impl Sweeper {
     ///
     /// `frame`: the innermost frame on Forge's stack, or null when no run is in progress.
     pub unsafe fn collect(frame: *mut u64) {
+        Self::collect_inner(frame, false);
+    }
+
+    /// Also reclaim generated types at a boundary where no partial decoder state is active.
+    pub(crate) unsafe fn collect_shapes(frame: *mut u64) {
+        Self::collect_inner(frame, true);
+    }
+
+    unsafe fn collect_inner(frame: *mut u64, collect_shapes: bool) {
         Sweeper::rebudget();
         let s = STATICS.get();
         (*s).collections += 1;
@@ -343,7 +354,9 @@ impl Sweeper {
             }
         }
 
-        Sweeper::drain();
+        let mut shapes = if collect_shapes { ShapeSweep::begin() } else { None };
+        Sweeper::drain(shapes.as_mut());
+        if let Some(shapes) = shapes { shapes.finish(); }
 
         // Embedded headers are not swept separately: their owner's allocation is. Clear their marks
         // now, while every owner reached through an interior pointer is still known live.
@@ -428,7 +441,7 @@ impl Sweeper {
     }
 
     // Follows the references of everything marked, until nothing new is
-    unsafe fn drain() {
+    unsafe fn drain(mut shapes: Option<&mut ShapeSweep>) {
         let s = STATICS.get();
         while let Some(top) = (*s).mark_stack.pop() {
             let block = top as *mut u64;
@@ -439,7 +452,11 @@ impl Sweeper {
 
             match Sweeper::kind_of(header) {
                 Sweeper::KIND_OBJECT => {
-                    let info = ForgeTypes::infos().add((header & 0xFFFFFFFF) as usize);
+                    let id = (header & 0xFFFFFFFF) as usize;
+                    if let Some(sweep) = shapes.as_deref_mut() {
+                        if let Some(shape) = ForgeTypes::find(id as i32) { sweep.mark(shape); }
+                    }
+                    let info = ForgeTypes::infos().add(id);
                     for i in 0..(*info).reference_count as usize {
                         Sweeper::mark(*block.add(*(*info).reference_words.add(i) as usize));
                     }
@@ -449,6 +466,9 @@ impl Sweeper {
                 Sweeper::KIND_DELEGATE => Sweeper::mark(*block.add(1)),
 
                 Sweeper::KIND_ARRAY if (header & Sweeper::ARRAY_OF_REFERENCES) != 0 => {
+                    if let Some(sweep) = shapes.as_deref_mut() {
+                        if let Some(element) = ForgeArrays::declared_element(header) { sweep.mark_element(element); }
+                    }
                     let length = *block.add(1) as i64;
                     for i in 0..length as usize {
                         Sweeper::mark(*block.add(2 + i));

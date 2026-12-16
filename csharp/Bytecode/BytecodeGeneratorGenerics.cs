@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 
 namespace ASL.Bytecode;
@@ -245,6 +246,7 @@ public sealed partial class BytecodeGenerator
     /// <param name="receiver">What it was called through, or the static owner.</param>
     /// <param name="methodArguments">What the call site wrote for the method's own parameters.</param>
     /// <returns>The instantiation, or the method itself when there is nothing to specialise.</returns>
+    [return: NotNullIfNotNull(nameof(method))]
     private MethodSymbol? Instantiated(
         MethodSymbol? method, ASLType? receiver, IReadOnlyList<ASLType> methodArguments)
     {

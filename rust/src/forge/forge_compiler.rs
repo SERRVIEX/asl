@@ -403,8 +403,13 @@ impl<'a> Lowering<'a> {
 
         // A jump to a test runs the test itself: one dispatch fewer at the bottom of every loop
         let jump = h!(ForgeOps::jump).1;
+        let tick = h!(ForgeOps::tick).1;
+        let mut has_ticks = false;
         for i in 0..self.code.len() {
             let p = &self.code[i];
+            if p.name == tick {
+                has_ticks = true;
+            }
             if p.name == jump {
                 if let Some(taken) = p.taken.as_ref() {
                     let start = self.block_start[taken] as usize;
@@ -421,26 +426,8 @@ impl<'a> Lowering<'a> {
             }
         }
 
-        // A tick right before a branch goes into the branch: a loop's back edge counts its time with
-        // no instruction of its own. The branch after it is left where it was, reached by nothing.
-        let tick = h!(ForgeOps::tick).1;
-        let mut i = 0;
-        while i + 1 < self.code.len() {
-            if self.code[i].name != tick {
-                i += 1;
-                continue;
-            }
-
-            let mut branch = self.code[i + 1].clone();
-            if let Some(ticking) = ForgeTicking::of(branch.instruction.handler) {
-                if branch.site.is_null() && branch.cases.is_none() {
-                    branch.instruction.handler = ticking;
-                    branch.name = format!("tick {}", branch.name);
-                    self.code[i] = branch;
-                }
-            }
-
-            i += 1;
+        if has_ticks {
+            self.fuse_ticks();
         }
 
         let native = self.module.allocate((self.code.len().max(1) * std::mem::size_of::<ForgeInstruction>()) as i32) as *mut ForgeInstruction;
@@ -601,18 +588,54 @@ impl<'a> Lowering<'a> {
         true
     }
 
+    // A tick and its branch are emitted together. Compact within each block before
+    // selecting pairs and patching pointers, preserving the order of all other handlers.
+    fn fuse_ticks(&mut self) {
+        let tick = h!(ForgeOps::tick).1;
+        let (mut read, mut write) = (0, 0);
+        for (b, block) in self.blocks.iter().enumerate() {
+            let end = self.blocks.get(b + 1).map_or(self.code.len(), |next| self.block_start[next] as usize);
+            if read != write {
+                *self.block_start.get_mut(block).unwrap() = write as i32;
+            }
+            while read < end {
+                if self.code[read].name == tick && read + 1 < end {
+                    let branch = &mut self.code[read + 1];
+                    if let Some(ticking) = ForgeTicking::of(branch.instruction.handler) {
+                        if branch.site.is_null() && branch.cases.is_none() {
+                            branch.instruction.handler = ticking;
+                            branch.name.insert_str(0, "tick ");
+                            read += 1;
+                        }
+                    }
+                }
+                if read != write {
+                    self.code.swap(write, read);
+                }
+                write += 1;
+                read += 1;
+            }
+        }
+        self.code.truncate(write);
+    }
+
+    // The distance between sorted i64 keys can exceed i64::MAX. Only narrow
+    // after proving the dense table fits. None selects the sparse representation.
+    fn dense_switch_range(cases: &[i64]) -> Option<usize> {
+        let distance = i128::from(cases[cases.len() - 1]) - i128::from(cases[0]);
+        (distance < (cases.len() as i128 * 3).clamp(16, 4096)).then(|| distance as usize + 1)
+    }
+
     // A switch's table, dense (a target per value from the lowest case) when the cases are close
     // together, else the cases sorted with their targets — as SwitchDense and SwitchSparse read them
     fn switch_table(&self, native: *mut ForgeInstruction, cases: &[i64], targets: &[BlockRef], otherwise: *mut ForgeInstruction) -> *mut i64 {
         let lowest = cases[0];
-        let range = cases[cases.len() - 1] - lowest + 1;
-        let dense = range - 1 < 16i64.max(cases.len() as i64 * 3) && range - 1 < 4096;
         unsafe {
-            if dense {
+            if let Some(range) = Self::dense_switch_range(cases) {
                 let table = self.module.allocate(((2 + range) * 8) as i32) as *mut i64;
                 *table = lowest;
-                *table.add(1) = range;
-                for v in 0..range as usize {
+                *table.add(1) = range as i64;
+                for v in 0..range {
                     *table.add(2 + v) = otherwise as i64;
                 }
 
@@ -1740,13 +1763,11 @@ impl<'a> Lowering<'a> {
                     return true;
                 }
 
-                let lowest = *first.keys().min().expect("a case");
-                let highest = *first.keys().max().expect("a case");
-                let dense = highest - lowest < 16i64.max(first.len() as i64 * 3) && highest - lowest < 4096;
-                let handler = if dense { h!(ForgeOps::switch_dense) } else { h!(ForgeOps::switch_sparse) };
-                self.emit(handler, 0, a0, 0, None, Some(otherwise), 0);
                 let mut cases: Vec<i64> = first.keys().copied().collect();
                 cases.sort();
+                let dense = Self::dense_switch_range(&cases).is_some();
+                let handler = if dense { h!(ForgeOps::switch_dense) } else { h!(ForgeOps::switch_sparse) };
+                self.emit(handler, 0, a0, 0, None, Some(otherwise), 0);
                 let targets: Vec<BlockRef> = cases.iter().map(|c| first[c].clone()).collect();
                 let last = self.code.len() - 1;
                 self.code[last].cases = Some(cases);
@@ -2059,6 +2080,13 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    // A read bypassed on one edge may still run after real work on the other
+    // edge. Only discard a register when its defining block owns every read.
+    fn read_outside_block(&self, register: i32, owner: &BlockRef) -> bool {
+        self.read_sites.get(&(OperandKind::Register, register))
+            .is_some_and(|sites| sites.iter().any(|(block, _)| block != owner))
+    }
+
     // A compare whose result only decides a branch, lowered as one compare-and-branch. Answers how
     // many bytecode instructions it took (0: none, lowered one at a time).
     //
@@ -2081,6 +2109,10 @@ impl<'a> Lowering<'a> {
         if !ip.has_result() || ip.args().len() < 2 || i + 1 >= code.len() {
             return 0;
         }
+        let this = self.current.clone().expect("a block being lowered");
+        if !ip.result_is_slot && self.read_outside_block(ip.result, &this) {
+            return 0;
+        }
 
         let a0 = self.word(&ip.args()[0]);
         let a1 = self.word(&ip.args()[1]);
@@ -2097,7 +2129,6 @@ impl<'a> Lowering<'a> {
         let mut consumed: HashSet<(BlockRef, i32)> = HashSet::new();
         let mut skipped: HashSet<(OperandKind, i32)> = HashSet::new();
         skipped.insert(result);
-        let this = self.current.clone().expect("a block being lowered");
         let mut at = i + 1;
         let mut copied_to: Option<i32> = None;
         let copy = &code[at];
@@ -2227,6 +2258,9 @@ impl<'a> Lowering<'a> {
                 {
                     if let Some(&from) = self.slot_of_register.get(&ip.args()[0].index()) {
                         if let Some(&loaded) = learned.get(&(OperandKind::Slot, from)) {
+                            if self.read_outside_block(ip.result, &current) {
+                                return None;
+                            }
                             learned.insert((OperandKind::Register, ip.result), loaded);
                             writes.push((OperandKind::Register, ip.result));
                             reads.push((current.clone(), k as i32));

@@ -1,4 +1,3 @@
-using ASL;
 using ASL.Semantics;
 
 namespace ASL.LanguageServer;

@@ -1,7 +1,5 @@
 namespace ASL.Tests.Language;
 
-using ASL.Semantics;
-
 /// <summary>Programs of several files: modules with functions and fields of their own (public, private to the module's
 /// files, internal to its family), fields set in order when the module loads, state a module keeps, types from a module,
 /// a class's statics imported bare, names written in full with no import, and every import that cannot be. Each case
