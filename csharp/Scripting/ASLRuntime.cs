@@ -8,10 +8,14 @@ using ASL.Forge;
 /// <summary>Settings for every script in the process together.</summary>
 public static class ASLRuntime
 {
-    /// <summary>The ceiling <see cref="MemoryLimit"/> never goes above: 1 GB.</summary>
-    public const long MostMemory = 1L << 30;
+    /// <summary>What <see cref="MemoryLimit"/> is until the host sets it: 1 GB.</summary>
+    public const long DefaultMemory = 1L << 30;
 
-    /// <summary>The most memory all scripts together may hold: 1 GB at most, whatever is asked for.</summary>
+    /// <summary>The ceiling <see cref="MemoryLimit"/> never goes above: 64 GB. A server host with the memory
+    /// can raise the limit that far; a phone or a desktop app keeps the default.</summary>
+    public const long MostMemory = 64L << 30;
+
+    /// <summary>The most memory all scripts together may hold: 1 GB until the host sets it, 64 GB at most.</summary>
     /// <remarks>
     /// A script past its own <see cref="ASLOptions.MemoryLimit"/> is stopped; this is the backstop for
     /// all of them at once, so a runaway script — or a host that set no limit — cannot take the machine

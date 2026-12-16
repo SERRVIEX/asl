@@ -111,6 +111,8 @@ internal sealed unsafe class ForgeScript : ASLScript
     /// <inheritdoc/>
     public override double SharedValue(int id) => ForgeLibrary.SharedValueOf(_forge.Owner, id);
 
+    public override long MemoryHeld => ForgeLimits.HeldBy(_forge.Owner);
+
     /// <inheritdoc/>
     public override void AnimationEnded(int callback, bool finished) => ForgeLibrary.SharedCallbackFor(_forge.Owner, callback, finished);
 

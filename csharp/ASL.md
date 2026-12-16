@@ -553,7 +553,7 @@ What reaches outside the process is the host's to grant: the disk (`System.IO.Fi
 first), `ASLOptions.ApprovedDomains` for one.
 
 Limits: a call runs at most `TimeLimit` (10 s), a script holds at most `MemoryLimit` (512 MB), all scripts
-together at most 1 GB (`ASLRuntime.MemoryLimit`); past one the script is stopped with `ASLLimitException`
+together at most 1 GB (`ASLRuntime.MemoryLimit`, a host may raise it to 64 GB; `script.MemoryHeld` says what one holds); past one the script is stopped with `ASLLimitException`
 and control returns to the host. Call `script.Cancel()` from any thread. `script.SetTimeLimit(t)` changes `TimeLimit` from the next call on. Compile errors are numbered (`error ASL309: no name
 'scroe' in scope`, with the line and a caret); faults have codes (`ASL801` null, `ASL802` index, `ASL804`
 division by zero, `ASL800` the script's own).

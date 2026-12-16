@@ -409,17 +409,31 @@ public class LimitTests
     }
 
     [Fact]
-    public void TheRuntimeLimitNeverGoesAboveOneGigabyte()
+    public void TheRuntimeLimitIsOneGigabyteUntilSetAndNeverAboveSixtyFour()
     {
         long before = ASLRuntime.MemoryLimit;
         try
         {
+            Assert.Equal(1L << 30, ASLRuntime.DefaultMemory);
+            ASLRuntime.MemoryLimit = 4L << 30;
+            Assert.Equal(4L << 30, ASLRuntime.MemoryLimit);
             ASLRuntime.MemoryLimit = long.MaxValue;
-            Assert.Equal(1L << 30, ASLRuntime.MemoryLimit);
+            Assert.Equal(64L << 30, ASLRuntime.MemoryLimit);
         }
         finally
         {
             ASLRuntime.MemoryLimit = before;
         }
+    }
+
+    [Fact]
+    public void AScriptSaysTheMemoryItHolds()
+    {
+        using ASLScript script = Make(TimeSpan.FromSeconds(10));
+        long before = script.MemoryHeld;
+        script.Call("hoard", 64);   // 4 MB kept
+        ASLRuntime.Collect();
+        Assert.True(before >= 0);
+        Assert.True(script.MemoryHeld - before >= 4L << 20, $"held {before} then {script.MemoryHeld}");
     }
 }

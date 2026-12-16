@@ -120,6 +120,10 @@ public abstract partial class ASLScript : IDisposable
     /// <remarks>Microtasks need no call: they run after every call into the script, before it returns.</remarks>
     public virtual long RunEventLoop() => -1;
 
+    /// <summary>The memory this script holds now (bytes: what the last collection found it keeps, plus what it has made since that the runtime has counted), against its
+    /// <see cref="ASLOptions.MemoryLimit"/>; -1 when the backend does not count it.</summary>
+    public virtual long MemoryHeld => -1;
+
     /// <summary>Waits for a promise the script gave back (an async function's, or its top's), running the
     /// event loop until it settles: its value, or its rejection thrown as an <see cref="ASLException"/>.
     /// Anything that is no promise comes back as it is. What a tool does with a script's result; a game

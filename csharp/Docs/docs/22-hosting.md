@@ -161,7 +161,7 @@ var options = new ASLOptions { ApprovedDomains = new ASLDomains("api.example.com
 |---|---|
 | `TimeLimit`: one call's running time | 10 s |
 | `MemoryLimit`: one script's memory | 512 MB |
-| `ASLRuntime.MemoryLimit`: all scripts together | 1 GB |
+| `ASLRuntime.MemoryLimit`: all scripts together | 1 GB (a host may set up to 64 GB) |
 
 ```csharp
 try

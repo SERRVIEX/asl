@@ -50,7 +50,7 @@ internal static unsafe class ForgeLimits
     private static readonly Stack<int> FreeOwners = [];
     private static int _nextOwner = 1;
 
-    private static long _heapLimit = ASLRuntime.MostMemory;
+    private static long _heapLimit = ASLRuntime.DefaultMemory;
 
     private static OwnerPage?[] MakePages()
     {
@@ -139,6 +139,9 @@ internal static unsafe class ForgeLimits
 
     /// <summary>What an owner held at the last collection.</summary>
     public static long LiveOf(int owner) => Page(owner).Live[owner & PageMask];
+
+    /// <summary>What an owner holds: kept at its last collection, plus what it made since.</summary>
+    public static long HeldBy(int owner) { var state = Page(owner); int index = owner & PageMask; return state.Live[index] + state.Since[index]; }
 
     // ---- memory -------------------------------------------------------------------------------
 
