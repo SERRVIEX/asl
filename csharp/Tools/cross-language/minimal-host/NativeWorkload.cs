@@ -1,3 +1,6 @@
+// The control host also compiles NBody.cs without its SDK imports. Keep global
+// imports here because the shared Protocol.cs also runs in C# 9 scripts.
+global using System;
 using System.Runtime.CompilerServices;
 using CrossLanguage;
 

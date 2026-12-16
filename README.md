@@ -167,16 +167,19 @@ dotnet run -c Release --project csharp/Tools/asl-run -- workshop --check
 
 ## Benchmarks
 
+**Apple M5 Pro** · macOS 26.4.1 (ARM64) · **December 16, 2026**
+The ASL results use [Forge `d869eba`](https://github.com/SERRVIEX/asl/commit/d869eba616449d63c2332240ec1cf0992d1e3cfe).
+Both hosts interpret ASL bytecode. Benchmarks ran one at a time during normal desktop use.
+
 ### Algorithms on Apple M5 Pro
 
 [Mandelbrot](#mandelbrot) · [1M loop](#arithmetic-loop) · [Fibonacci](#fibonacci) · [Prime sieve](#prime-sieve) ·
 [JSON](#json-round-trips) · [Strings](#string-building) · [List sorting](#list-sorting) · [50M loop](#long-loop) ·
-[World generation](#world-generation-on-apple-m5-pro)
+[World generation](#world-generation-on-apple-m5-pro) · [Host and startup tests](#one-language-two-runtimes)
 
-Each table ranks eleven configurations by **median elapsed time**. Both ASL hosts ran the same
-bytecode. The C# host was faster on Mandelbrot and JSON. The Rust host was faster on the
-other six algorithms. It built 200,000 strings in **6.67 ms** and processed the million-item
-list in **32.15 ms**.
+Each table ranks eleven configurations by **median elapsed time**. The two ASL hosts
+loaded the same bytecode for each algorithm. The C# host had the lower median on
+Mandelbrot. The Rust host had the lower median on the other seven, including JSON and both loops.
 
 - **CPU time** sums time across all threads. **CPU use** is the median of each run's CPU time
   divided by elapsed time. It can differ from the ratio of the displayed medians. One busy
@@ -194,17 +197,17 @@ Sample a 320 × 320 grid with up to 50 iterations per point. [Source](csharp/Too
 
 | Runtime | Time (ms) | CPU time (ms) | CPU use | Peak RAM (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| JavaScript · Node JIT | 2.16 | 2.16 | 99.1% | 49.94 |
-| Rust · native Release | 2.19 | 2.18 | 99.4% | 1.58 |
-| C# · .NET JIT | 2.36 | 2.35 | 98.9% | 33.62 |
-| C# script · Roslyn CSI | 10.89 | 10.76 | 99.0% | 110.23 |
-| **ASL · C# host** | 19.63 | 19.69 | 100.4% | 58.05 |
-| **ASL · Rust host** | 21.81 | 21.61 | 99.0% | 19.02 |
-| C# · Mono interpreter | 23.51 | 23.31 | 99.2% | 17.89 |
-| Lua 5.5 | 24.39 | 24.15 | 99.0% | 1.75 |
-| JavaScript · Node JIT off | 56.34 | 55.86 | 99.2% | 44.62 |
-| Typed GDScript · release | 67.03 | 66.49 | 99.1% | 80.23 |
-| Python · CPython | 90.96 | 90.12 | 99.1% | 15.06 |
+| JavaScript · Node JIT | 2.19 | 2.16 | 99.3% | 49.94 |
+| Rust · native Release | 2.20 | 2.19 | 99.7% | 1.61 |
+| C# · .NET JIT | 2.31 | 2.28 | 99.5% | 33.73 |
+| C# script · Roslyn CSI | 10.78 | 10.73 | 99.3% | 114.16 |
+| **ASL · C# host** | 18.73 | 18.88 | 100.7% | 58.16 |
+| **ASL · Rust host** | 19.57 | 19.52 | 99.7% | 18.89 |
+| C# · Mono interpreter | 23.31 | 23.13 | 99.6% | 17.88 |
+| Lua 5.5 | 24.92 | 24.73 | 99.5% | 1.77 |
+| JavaScript · Node JIT off | 56.83 | 56.77 | 99.7% | 44.44 |
+| Typed GDScript · release | 65.80 | 65.58 | 99.8% | 80.38 |
+| Python · CPython | 89.08 | 88.99 | 99.8% | 15.30 |
 
 #### Arithmetic loop
 
@@ -212,17 +215,17 @@ Run one million updates to an integer and a floating-point accumulator. [Source]
 
 | Runtime | Time (ms) | CPU time (ms) | CPU use | Peak RAM (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| Rust · native Release | 1.36 | 1.36 | 99.6% | 1.58 |
-| JavaScript · Node JIT | 1.42 | 1.46 | 99.1% | 50.08 |
-| C# · .NET JIT | 1.45 | 1.42 | 99.0% | 33.69 |
-| C# script · Roslyn CSI | 4.00 | 3.94 | 98.4% | 110.27 |
-| **ASL · Rust host** | 7.12 | 6.98 | 98.7% | 19.12 |
-| C# · Mono interpreter | 8.64 | 8.56 | 98.9% | 17.94 |
-| Lua 5.5 | 8.99 | 8.87 | 99.0% | 1.75 |
-| **ASL · C# host** | 12.95 | 13.24 | 101.0% | 58.17 |
-| Typed GDScript · release | 17.16 | 17.03 | 99.1% | 80.02 |
-| JavaScript · Node JIT off | 26.63 | 26.42 | 99.2% | 44.55 |
-| Python · CPython | 74.25 | 73.66 | 99.2% | 15.06 |
+| Rust · native Release | 1.34 | 1.33 | 99.5% | 1.61 |
+| JavaScript · Node JIT | 1.43 | 1.44 | 99.4% | 50.06 |
+| C# · .NET JIT | 1.44 | 1.43 | 99.4% | 33.73 |
+| C# script · Roslyn CSI | 3.91 | 3.90 | 99.5% | 114.19 |
+| **ASL · Rust host** | 5.63 | 5.62 | 99.8% | 19.03 |
+| C# · Mono interpreter | 8.38 | 8.35 | 99.7% | 17.91 |
+| **ASL · C# host** | 8.60 | 8.66 | 101.0% | 58.31 |
+| Lua 5.5 | 8.68 | 8.61 | 99.6% | 1.78 |
+| Typed GDScript · release | 17.07 | 17.00 | 99.3% | 80.33 |
+| JavaScript · Node JIT off | 25.65 | 25.60 | 99.8% | 44.62 |
+| Python · CPython | 74.66 | 74.46 | 99.4% | 15.36 |
 
 #### Fibonacci
 
@@ -230,17 +233,17 @@ Compute Fib(27) recursively without caching earlier results. [Source](csharp/Too
 
 | Runtime | Time (ms) | CPU time (ms) | CPU use | Peak RAM (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| Rust · native Release | 0.30 | 0.30 | 98.2% | 1.58 |
-| C# · .NET JIT | 0.49 | 0.48 | 98.9% | 33.53 |
-| C# script · Roslyn CSI | 0.57 | 0.57 | 99.0% | 110.30 |
-| JavaScript · Node JIT | 1.09 | 1.11 | 98.7% | 47.94 |
-| C# · Mono interpreter | 3.09 | 3.06 | 99.6% | 17.84 |
-| **ASL · Rust host** | 3.56 | 3.55 | 98.7% | 18.88 |
-| Lua 5.5 | 5.03 | 4.95 | 99.1% | 1.75 |
-| **ASL · C# host** | 8.58 | 8.49 | 98.9% | 57.20 |
-| JavaScript · Node JIT off | 8.95 | 8.84 | 98.9% | 42.41 |
-| Python · CPython | 11.17 | 11.05 | 98.9% | 15.06 |
-| Typed GDScript · release | 23.30 | 23.11 | 99.2% | 80.09 |
+| Rust · native Release | 0.30 | 0.29 | 98.2% | 1.61 |
+| C# · .NET JIT | 0.49 | 0.48 | 99.0% | 33.62 |
+| C# script · Roslyn CSI | 0.59 | 0.58 | 98.6% | 114.08 |
+| JavaScript · Node JIT | 1.03 | 1.02 | 100.0% | 48.02 |
+| C# · Mono interpreter | 3.00 | 2.99 | 99.8% | 17.88 |
+| **ASL · Rust host** | 3.42 | 3.37 | 99.5% | 18.80 |
+| Lua 5.5 | 4.74 | 4.70 | 99.6% | 1.77 |
+| JavaScript · Node JIT off | 8.45 | 8.44 | 99.5% | 42.34 |
+| **ASL · C# host** | 8.77 | 8.73 | 99.5% | 57.44 |
+| Python · CPython | 11.01 | 10.96 | 99.6% | 15.36 |
+| Typed GDScript · release | 23.05 | 22.96 | 99.6% | 80.38 |
 
 #### Prime sieve
 
@@ -248,17 +251,17 @@ Allocate flags, mark composite numbers and count primes up to 200,000. [Source](
 
 | Runtime | Time (ms) | CPU time (ms) | CPU use | Peak RAM (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| Rust · native Release | 0.13 | 0.13 | 96.8% | 1.81 |
-| C# · .NET JIT | 0.32 | 0.31 | 98.5% | 35.52 |
-| JavaScript · Node JIT | 0.41 | 0.48 | 99.8% | 50.72 |
-| C# script · Roslyn CSI | 0.44 | 0.43 | 98.5% | 112.17 |
-| C# · Mono interpreter | 2.09 | 2.06 | 99.4% | 19.88 |
-| Lua 5.5 | 3.02 | 3.01 | 99.0% | 5.98 |
-| **ASL · Rust host** | 3.48 | 3.42 | 98.6% | 21.05 |
-| Typed GDScript · release | 3.53 | 3.44 | 98.2% | 80.47 |
-| JavaScript · Node JIT off | 5.29 | 5.20 | 98.7% | 44.14 |
-| Python · CPython | 7.19 | 7.07 | 98.6% | 15.06 |
-| **ASL · C# host** | 8.74 | 8.69 | 98.9% | 59.50 |
+| Rust · native Release | 0.18 | 0.17 | 97.1% | 1.84 |
+| C# · .NET JIT | 0.32 | 0.31 | 98.5% | 35.69 |
+| JavaScript · Node JIT | 0.38 | 0.38 | 99.9% | 50.69 |
+| C# script · Roslyn CSI | 0.44 | 0.43 | 98.8% | 116.08 |
+| C# · Mono interpreter | 2.05 | 2.04 | 99.6% | 19.83 |
+| Lua 5.5 | 3.08 | 3.06 | 99.5% | 6.05 |
+| **ASL · Rust host** | 3.19 | 3.18 | 99.6% | 20.91 |
+| Typed GDScript · release | 3.38 | 3.36 | 99.5% | 80.42 |
+| JavaScript · Node JIT off | 5.23 | 5.18 | 99.4% | 44.11 |
+| Python · CPython | 6.91 | 6.87 | 99.4% | 15.38 |
+| **ASL · C# host** | 7.88 | 7.84 | 99.3% | 59.67 |
 
 #### JSON round trips
 
@@ -268,37 +271,37 @@ These timings include the JSON library. ASL uses Forge, C# uses Json.NET, native
 
 | Runtime | Time (ms) | CPU time (ms) | CPU use | Peak RAM (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| JavaScript · Node JIT | 62.86 | 62.53 | 99.3% | 50.69 |
-| JavaScript · Node JIT off | 67.88 | 67.42 | 99.3% | 44.48 |
-| Rust · native Release | 76.77 | 76.25 | 99.2% | 1.73 |
-| **ASL · C# host** | 129.70 | 128.83 | 100.0% | 77.75 |
-| **ASL · Rust host** | 165.60 | 164.55 | 99.4% | 28.61 |
-| C# · .NET JIT | 197.03 | 195.85 | 99.5% | 56.06 |
-| Python · CPython | 279.69 | 276.94 | 99.0% | 15.25 |
-| Typed GDScript · release | 481.20 | 477.65 | 99.2% | 80.53 |
-| C# script · Roslyn CSI | 647.43 | 642.36 | 99.2% | 177.66 |
-| Lua 5.5 | 1,627.27 | 1,615.76 | 99.2% | 1.97 |
-| C# · Mono interpreter | 9,695.00 | 9,640.22 | 99.3% | 29.92 |
+| JavaScript · Node JIT | 60.20 | 60.07 | 99.8% | 50.59 |
+| JavaScript · Node JIT off | 64.47 | 64.31 | 99.8% | 44.58 |
+| Rust · native Release | 75.85 | 75.71 | 99.8% | 1.77 |
+| **ASL · Rust host** | 117.58 | 117.33 | 99.8% | 28.56 |
+| **ASL · C# host** | 123.12 | 134.32 | 99.9% | 77.89 |
+| C# · .NET JIT | 198.61 | 198.07 | 99.7% | 56.28 |
+| Python · CPython | 266.78 | 265.56 | 99.5% | 15.31 |
+| Typed GDScript · release | 471.53 | 470.62 | 99.9% | 80.50 |
+| C# script · Roslyn CSI | 638.14 | 635.21 | 99.5% | 178.05 |
+| Lua 5.5 | 1,583.51 | 1,579.05 | 99.7% | 1.92 |
+| C# · Mono interpreter | 9,440.66 | 9,409.02 | 99.7% | 21.05 |
 
 #### String building
 
 Build 100,000 strings by concatenation and 100,000 by interpolation or formatting.
-The test reads each result's length. Both ASL rows were remeasured after Forge began joining
-compatible expressions in a single allocation. [Source](csharp/Tools/cross-language/algorithms/strings.asl)
+The test sums the lengths, so runtimes that defer copying characters can benefit.
+[Source](csharp/Tools/cross-language/algorithms/strings.asl)
 
 | Runtime | Time (ms) | CPU time (ms) | CPU use | Peak RAM (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| JavaScript · Node JIT | 3.66 | 3.84 | 102.1% | 57.14 |
-| **ASL · Rust host** | 6.67 | 6.61 | 99.2% | 27.95 |
-| C# · .NET JIT | 7.02 | 6.91 | 99.0% | 44.81 |
-| JavaScript · Node JIT off | 13.06 | 13.05 | 100.0% | 60.00 |
-| **ASL · C# host** | 16.64 | 16.57 | 99.8% | 66.75 |
-| Rust · native Release | 19.75 | 19.68 | 99.5% | 1.69 |
-| C# script · Roslyn CSI | 25.68 | 25.46 | 99.3% | 174.86 |
-| Python · CPython | 32.60 | 32.33 | 99.1% | 15.23 |
-| Lua 5.5 | 46.80 | 46.46 | 99.3% | 1.78 |
-| Typed GDScript · release | 67.99 | 67.56 | 99.3% | 80.34 |
-| C# · Mono interpreter | 266.23 | 263.86 | 99.1% | 22.58 |
+| JavaScript · Node JIT | 3.59 | 3.64 | 101.3% | 57.27 |
+| **ASL · Rust host** | 6.47 | 6.43 | 99.4% | 28.08 |
+| C# · .NET JIT | 6.61 | 6.59 | 99.8% | 44.91 |
+| JavaScript · Node JIT off | 11.90 | 11.96 | 100.2% | 60.03 |
+| **ASL · C# host** | 16.39 | 16.35 | 99.7% | 66.88 |
+| Rust · native Release | 19.96 | 19.91 | 99.7% | 1.70 |
+| C# script · Roslyn CSI | 26.36 | 26.31 | 99.8% | 174.84 |
+| Python · CPython | 32.39 | 32.35 | 99.8% | 15.30 |
+| Lua 5.5 | 46.06 | 45.83 | 99.7% | 1.84 |
+| Typed GDScript · release | 65.47 | 65.35 | 99.8% | 80.53 |
+| C# · Mono interpreter | 263.01 | 262.13 | 99.7% | 22.55 |
 
 #### List sorting
 
@@ -306,17 +309,17 @@ Generate one million integers, sort them, then verify the order while summing th
 
 | Runtime | Time (ms) | CPU time (ms) | CPU use | Peak RAM (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| Rust · native Release | 10.36 | 10.24 | 98.8% | 7.64 |
-| **ASL · Rust host** | 32.15 | 31.93 | 99.4% | 25.20 |
-| C# · .NET JIT | 49.56 | 49.42 | 99.7% | 48.20 |
-| **ASL · C# host** | 93.11 | 96.43 | 101.5% | 69.78 |
-| C# script · Roslyn CSI | 95.78 | 95.22 | 99.4% | 137.83 |
-| Typed GDScript · release | 161.06 | 159.77 | 99.2% | 149.33 |
-| JavaScript · Node JIT | 166.80 | 168.91 | 101.8% | 133.59 |
-| Lua 5.5 | 230.55 | 228.51 | 99.1% | 19.69 |
-| JavaScript · Node JIT off | 257.91 | 257.23 | 100.2% | 126.00 |
-| Python · CPython | 269.96 | 268.40 | 99.3% | 75.55 |
-| C# · Mono interpreter | 721.96 | 716.18 | 99.3% | 37.34 |
+| Rust · native Release | 10.12 | 10.08 | 99.6% | 7.62 |
+| **ASL · Rust host** | 31.18 | 31.12 | 99.8% | 25.03 |
+| C# · .NET JIT | 48.26 | 48.17 | 100.1% | 48.47 |
+| C# script · Roslyn CSI | 94.11 | 93.86 | 99.8% | 137.98 |
+| **ASL · C# host** | 98.58 | 103.85 | 100.0% | 69.73 |
+| Typed GDScript · release | 159.50 | 158.43 | 99.4% | 149.30 |
+| JavaScript · Node JIT | 166.23 | 168.46 | 101.9% | 132.33 |
+| Lua 5.5 | 222.29 | 221.95 | 99.8% | 19.70 |
+| Python · CPython | 253.61 | 252.71 | 99.6% | 75.48 |
+| JavaScript · Node JIT off | 256.48 | 257.85 | 100.4% | 125.19 |
+| C# · Mono interpreter | 708.23 | 705.77 | 99.7% | 34.39 |
 
 #### Long loop
 
@@ -325,17 +328,17 @@ differs from the one in the shorter loop. [Source](csharp/Tools/cross-language/a
 
 | Runtime | Time (ms) | CPU time (ms) | CPU use | Peak RAM (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| JavaScript · Node JIT | 70.33 | 69.91 | 99.5% | 50.38 |
-| C# · .NET JIT | 71.20 | 70.64 | 99.3% | 33.92 |
-| Rust · native Release | 72.44 | 71.08 | 98.1% | 1.61 |
-| C# script · Roslyn CSI | 195.31 | 193.95 | 99.3% | 114.02 |
-| **ASL · Rust host** | 340.52 | 333.02 | 97.8% | 11.17 |
-| Lua 5.5 | 449.89 | 447.44 | 99.2% | 1.77 |
-| C# · Mono interpreter | 451.61 | 446.81 | 99.0% | 17.89 |
-| **ASL · C# host** | 637.61 | 629.27 | 97.8% | 58.25 |
-| Typed GDScript · release | 867.88 | 862.21 | 99.4% | 80.59 |
-| JavaScript · Node JIT off | 1,218.94 | 1,210.42 | 99.3% | 44.75 |
-| Python · CPython | 4,008.02 | 3,978.29 | 99.3% | 15.25 |
+| Rust · native Release | 69.93 | 69.72 | 99.7% | 1.61 |
+| JavaScript · Node JIT | 70.28 | 70.09 | 99.7% | 49.83 |
+| C# · .NET JIT | 70.60 | 70.43 | 99.8% | 33.86 |
+| C# script · Roslyn CSI | 191.43 | 190.75 | 99.7% | 114.17 |
+| **ASL · Rust host** | 226.06 | 224.95 | 99.6% | 18.98 |
+| **ASL · C# host** | 400.86 | 397.94 | 99.3% | 58.38 |
+| C# · Mono interpreter | 424.33 | 423.37 | 99.7% | 17.92 |
+| Lua 5.5 | 561.74 | 560.24 | 99.6% | 1.77 |
+| Typed GDScript · release | 965.94 | 939.31 | 95.6% | 82.69 |
+| JavaScript · Node JIT off | 1,227.73 | 1,214.28 | 98.8% | 44.80 |
+| Python · CPython | 4,117.58 | 3,997.67 | 97.5% | 15.38 |
 
 ### World generation on Apple M5 Pro
 
@@ -343,33 +346,31 @@ differs from the one in the shorter loop. [Source](csharp/Tools/cross-language/a
 [benchmark](csharp/Tools/cross-language/chunk-generation/), each implementation allocates 16 chunks,
 computes two layers of terrain noise, fills 1,048,576 cells and reads every cell back to verify the result.
 
-Both ASL hosts interpreted the **same bytecode file**. The Rust host took **20.98 ms** at the median,
-close to Lua at **20.85 ms**. The C# host took **33.12 ms**. Both finished ahead of typed GDScript
-on this workload. Native Rust and the JIT-enabled runtimes were faster.
+The Rust host took **18.57 ms** at the median and the C# host took **24.80 ms**.
+Both ran the same bytecode. Every implementation produced the checksum `204870769876`.
 
 | Runtime | Time (ms) | Range (ms) | CPU time (ms) | CPU use | Peak RAM (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Rust · native Release | 0.98 | 0.96–1.37 | 0.97 | 99.2% | 2.66 |
-| C# · .NET JIT | 1.61 | 1.51–1.74 | 1.58 | 98.9% | 42.23 |
-| JavaScript · Node JIT | 1.79 | 1.75–1.87 | 1.82 | 99.7% | 62.02 |
-| C# script · Roslyn CSI | 4.11 | 4.08–4.18 | 4.10 | 99.6% | 119.97 |
-| Lua 5.5 | 20.85 | 20.23–23.02 | 20.78 | 99.5% | 58.84 |
-| **ASL · Rust host** | 20.98 | 20.45–30.28 | 20.72 | 98.9% | 29.31 |
-| C# · Mono interpreter | 25.52 | 24.91–25.85 | 25.44 | 99.7% | 28.62 |
-| **ASL · C# host** | 33.12 | 31.92–33.55 | 33.07 | 99.8% | 68.53 |
-| JavaScript · Node JIT off | 50.51 | 50.08–51.89 | 50.38 | 99.8% | 54.52 |
-| Typed GDScript · release | 60.38 | 58.77–62.20 | 60.05 | 99.3% | 80.41 |
-| Python · CPython | 67.87 | 67.41–69.98 | 67.76 | 99.7% | 16.17 |
+| Rust · native Release | 1.01 | 0.98–1.44 | 0.99 | 99.0% | 3.55 |
+| C# · .NET JIT | 1.76 | 1.52–2.46 | 1.68 | 97.3% | 42.17 |
+| JavaScript · Node JIT | 1.91 | 1.80–2.51 | 1.92 | 99.1% | 61.81 |
+| C# script · Roslyn CSI | 4.57 | 4.16–5.17 | 4.36 | 97.2% | 119.97 |
+| **ASL · Rust host** | 18.57 | 17.89–18.86 | 18.18 | 98.2% | 29.23 |
+| **ASL · C# host** | 24.80 | 23.72–25.67 | 24.59 | 99.2% | 68.69 |
+| Lua 5.5 | 25.64 | 21.71–26.43 | 25.12 | 98.1% | 58.86 |
+| C# · Mono interpreter | 26.72 | 25.21–30.59 | 26.12 | 97.8% | 28.67 |
+| JavaScript · Node JIT off | 58.47 | 52.79–67.62 | 57.13 | 97.3% | 54.61 |
+| Typed GDScript · release | 65.53 | 60.66–72.89 | 64.01 | 97.5% | 82.12 |
+| Python · CPython | 76.68 | 73.86–81.20 | 75.88 | 98.9% | 16.53 |
 
 <details>
 <summary>How to read and reproduce the world generation results</summary>
 
-- **Setup.** Apple M5 Pro, macOS 26.4.1, ARM64, December 15, 2026. Each runtime used three
-  fresh processes, eight warmups and three timed runs per process. Runtime order rotated.
+- **Setup.** Each runtime used three fresh processes, eight warmups and three timed runs
+  per process. Runtime order rotated.
   Medians and elapsed ranges in milliseconds cover nine timed runs per row.
 - **Timing.** The timer includes allocation, generation, checksum and the command round trip.
   It excludes process startup, loading, ahead-of-time compilation, rendering and meshing.
-  Every warmup and measured run returned the expected checksum `204870769876`.
 - **Memory.** Peak RSS is the median of sampled process peaks. It includes the host, the entire
   Godot engine for GDScript and any unreclaimed memory. Sampling every 10 ms and at endpoints
   can miss brief peaks. Lua uses tables for cells. The other implementations use byte buffers.
@@ -386,104 +387,130 @@ on your own machine. Performance depends on the script, runtime, host and hardwa
 
 ### One language, two runtimes
 
-Variable scope matters in tight loops. On the M5 Pro, the same 50 million updates took
-**228 ms** with function locals and **336 ms** with top-level variables on the Rust host.
-The C# host took **386 ms** and **598 ms**, respectively. Both versions returned the same
-checksum. See the [controlled comparison](csharp/Tools/cross-language/algorithms/#loop-variable-scope).
+The 50-million-iteration loop took **225.37 ms** with function locals and **226.06 ms**
+with top-level variables on the Rust host. On the C# host the medians were **410.03 ms**
+and **400.86 ms**, respectively. Both variants returned the same checksum.
+[Compare the timing ranges](csharp/Tools/cross-language/algorithms/#loop-variable-scope).
 
 <details>
-<summary>Earlier measurements on AMD Ryzen 5 7500F · November 25, 2026</summary>
+<summary><strong>Five self-timed scripts</strong> · C# and Rust hosts on Apple M5 Pro</summary>
 
-Each [script](rust/bench/) timed its own work. Both implementations produced the same checksums.
-These are median milliseconds across three Release runs on a Ryzen 5 7500F on November 25, 2026.
-Compilation is excluded. The shortest case is sensitive to the millisecond timer.
+Each [script](rust/bench/) measures its first execution with a millisecond clock.
+Both Release runners used `--plain` and returned the same checksums. The table shows the
+median of three fresh processes per host, excluding compilation. The clock has limited
+precision on short runs. The algorithm tables above use a higher-resolution timer and warmups.
 
 | ASL workload | C# host | Rust host |
 | --- | ---: | ---: |
-| [recursive fib(27)](rust/bench/fib.asl) | 15 ms | 8 ms |
-| [for loop, 50M iterations, integer and float math](rust/bench/loop.asl) | 928 ms | 1,530 ms |
-| [JSON.stringify + JSON.parse of an object, 100k times](rust/bench/json.asl) | 889 ms | 872 ms |
-| [100k concatenations + 100k interpolations](rust/bench/strings.asl) | 279 ms | 107 ms |
-| [`List<int>` of 1M: fill, sort, sum](rust/bench/list.asl) | 1,370 ms | 1,163 ms |
+| [Recursive Fibonacci(27)](rust/bench/fib.asl) | 10 ms | 4 ms |
+| [50M integer and floating-point updates](rust/bench/loop.asl) | 564 ms | 227 ms |
+| [100k JSON round trips](rust/bench/json.asl) | 556 ms | 121 ms |
+| [100k concatenations and 100k interpolations](rust/bench/strings.asl) | 20 ms | 7 ms |
+| [Fill, sort and sum 1M integers](rust/bench/list.asl) | 144 ms | 31 ms |
+
+[Historical results on AMD Ryzen 5 7500F](rust/BENCH_CS_VS_RUST.md) used different hardware and builds.
 
 </details>
 
 <details>
 <summary><strong>14 more workloads</strong> · Warm execution time, CPU and memory</summary>
 
-These historical .NET-hosted Forge results use the optimized build from November 30, 2026.
-Each row summarizes nine timed runs across three processes, after eight warmups per process.
-The range shows the fastest and slowest samples. CPU time measures the entire process.
-Peak resident memory includes the runtime and allocations from earlier runs.
+The ASL C# host ran each [script](csharp/Tests/corpus/) in three fresh processes.
+Each process warmed up eight times, then ran the script three more times. Medians and
+ranges cover those nine timed runs. The CPU and memory columns include the .NET host.
+Peak RSS can include allocations from earlier runs in the same process.
 
-| Script | Median | Range | CPU | Peak RSS |
+| Script | Median | Range | CPU time | Peak RSS |
 | --- | ---: | ---: | ---: | ---: |
-| [`benchmark`](csharp/Tests/corpus/benchmark.asl) | 51.93 ms | 51.25–52.98 ms | 53.69 ms | 112.59 MiB |
-| [`binarytrees`](csharp/Tests/corpus/binarytrees.asl) | 430.93 ms | 428.44–435.04 ms | 433.78 ms | 147.50 MiB |
-| [`bulkcopy`](csharp/Tests/corpus/bulkcopy.asl) | 1.16 ms | 1.12–1.23 ms | 1.29 ms | 109.89 MiB |
-| [`bulkfill`](csharp/Tests/corpus/bulkfill.asl) | 0.84 ms | 0.80–0.89 ms | 0.98 ms | 101.89 MiB |
-| [`dispatch`](csharp/Tests/corpus/dispatch.asl) | 550.28 ms | 542.92–556.77 ms | 553.25 ms | 115.44 MiB |
-| [`dynamiclookup`](csharp/Tests/corpus/dynamiclookup.asl) | 9.22 ms | 9.11–14.35 ms | 9.36 ms | 112.62 MiB |
-| [`mandelbrot`](csharp/Tests/corpus/mandelbrot.asl) | 475.06 ms | 446.78–567.09 ms | 485.03 ms | 101.95 MiB |
-| [`nbody`](csharp/Tests/corpus/nbody.asl) | 729.11 ms | 709.70–771.82 ms | 731.29 ms | 102.72 MiB |
-| [`nqueens`](csharp/Tests/corpus/nqueens.asl) | 842.34 ms | 823.17–861.40 ms | 849.21 ms | 101.88 MiB |
-| [`properties`](csharp/Tests/corpus/properties.asl) | 26.65 ms | 25.93–27.34 ms | 26.80 ms | 100.53 MiB |
-| [`sort`](csharp/Tests/corpus/sort.asl) | 745.86 ms | 737.19–760.37 ms | 749.66 ms | 134.86 MiB |
-| [`stress`](csharp/Tests/corpus/stress.asl) | 42.60 ms | 41.47–44.98 ms | 42.74 ms | 110.98 MiB |
-| [`structstorage`](csharp/Tests/corpus/structstorage.asl) | 7.28 ms | 7.14–7.51 ms | 7.45 ms | 109.47 MiB |
-| [`wordcount`](csharp/Tests/corpus/wordcount.asl) | 255.85 ms | 249.98–268.57 ms | 265.32 ms | 120.61 MiB |
+| [`benchmark`](csharp/Tests/corpus/benchmark.asl) | 52.88 ms | 51.30–54.79 ms | 53.83 ms | 109.80 MiB |
+| [`binarytrees`](csharp/Tests/corpus/binarytrees.asl) | 458.73 ms | 437.08–501.17 ms | 454.66 ms | 146.67 MiB |
+| [`bulkcopy`](csharp/Tests/corpus/bulkcopy.asl) | 1.18 ms | 1.06–1.75 ms | 1.31 ms | 110.38 MiB |
+| [`bulkfill`](csharp/Tests/corpus/bulkfill.asl) | 0.89 ms | 0.86–0.92 ms | 1.02 ms | 102.47 MiB |
+| [`dispatch`](csharp/Tests/corpus/dispatch.asl) | 568.93 ms | 543.55–590.67 ms | 566.07 ms | 114.41 MiB |
+| [`dynamiclookup`](csharp/Tests/corpus/dynamiclookup.asl) | 11.46 ms | 9.28–13.40 ms | 10.72 ms | 111.84 MiB |
+| [`mandelbrot`](csharp/Tests/corpus/mandelbrot.asl) | 486.16 ms | 474.74–494.67 ms | 485.40 ms | 101.48 MiB |
+| [`nbody`](csharp/Tests/corpus/nbody.asl) | 739.70 ms | 732.97–744.18 ms | 734.26 ms | 103.16 MiB |
+| [`nqueens`](csharp/Tests/corpus/nqueens.asl) | 860.51 ms | 834.31–1,092.41 ms | 861.11 ms | 103.08 MiB |
+| [`properties`](csharp/Tests/corpus/properties.asl) | 27.20 ms | 26.45–27.89 ms | 29.83 ms | 101.02 MiB |
+| [`sort`](csharp/Tests/corpus/sort.asl) | 776.22 ms | 772.62–780.40 ms | 776.97 ms | 126.59 MiB |
+| [`stress`](csharp/Tests/corpus/stress.asl) | 42.77 ms | 41.33–44.01 ms | 44.00 ms | 111.06 MiB |
+| [`structstorage`](csharp/Tests/corpus/structstorage.asl) | 5.12 ms | 4.99–5.35 ms | 5.29 ms | 109.31 MiB |
+| [`wordcount`](csharp/Tests/corpus/wordcount.asl) | 283.08 ms | 278.15–286.32 ms | 285.22 ms | 117.00 MiB |
 
 </details>
 
 <details>
 <summary><strong>First execution</strong> · ASL, JavaScript, TypeScript, Python and C#</summary>
 
-These are **single samples** in milliseconds from a separate November 30, 2026 capture on
-an Apple M5 Pro. Each case ran once in a fresh process, without warmup. The timer covers
-workload execution, excluding startup and compilation. Treat these as examples of first-run
-costs. For stable comparisons, repeat the [harness](csharp/Tools/cross-language/run.py) on your hardware.
+Each cell is **one execution in milliseconds** in a fresh process, with no workload warmup.
+The [runner](csharp/Tools/cross-language/run.py) excludes startup, compilation, script preparation
+and the ASL host’s empty bootstrap script. A single run can vary substantially.
 
-Node ran JavaScript and the JavaScript emitted by TypeScript with `--jitless`. Small differences
-between those two columns are noise. The other hosts were Forge on .NET, CPython and Mono
-with `--interp`. These results do not measure the default JIT-enabled performance of Node or .NET C#.
+ASL runs on the C# host. Node runs both JavaScript and the compiled TypeScript with
+`--jitless`. Those files are byte-for-byte identical, so differences between the JS and TS
+columns show run-to-run variation. For instance, the two N-body samples differed by
+**1,897 ms**. Python uses CPython and C# uses Mono with `--interp`.
 
 | Script | ASL | JS | TS | Python | C# |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [`benchmark`](csharp/Tests/corpus/benchmark.asl) | 157.43 | 194.47 | 193.69 | 358.96 | 63.71 |
-| [`binarytrees`](csharp/Tests/corpus/binarytrees.asl) | 631.17 | 1,212.57 | 1,127.78 | 1,471.83 | 400.25 |
-| [`bulkcopy`](csharp/Tests/corpus/bulkcopy.asl) | 4.66 | 2.10 | 2.00 | 11.22 | 3.46 |
-| [`bulkfill`](csharp/Tests/corpus/bulkfill.asl) | 1.71 | 0.54 | 0.53 | 29.94 | 45.44 |
-| [`dispatch`](csharp/Tests/corpus/dispatch.asl) | 755.50 | 1,413.74 | 1,310.33 | 2,013.21 | 447.60 |
-| [`dynamiclookup`](csharp/Tests/corpus/dynamiclookup.asl) | 86.38 | 3.92 | 3.40 | 6.02 | 71.18 |
-| [`mandelbrot`](csharp/Tests/corpus/mandelbrot.asl) | 729.88 | 1,488.46 | 1,468.20 | 2,676.75 | 590.93 |
-| [`nbody`](csharp/Tests/corpus/nbody.asl) | 974.18 | 2,601.75 | 2,614.95 | 2,720.48 | 741.17 |
-| [`nqueens`](csharp/Tests/corpus/nqueens.asl) | 1,158.21 | 1,687.17 | 1,623.32 | 4,130.18 | 730.65 |
-| [`properties`](csharp/Tests/corpus/properties.asl) | 69.44 | 131.46 | 131.21 | 220.28 | 25.89 |
-| [`sort`](csharp/Tests/corpus/sort.asl) | 1,006.56 | 2,125.22 | 2,132.06 | 3,943.63 | 781.99 |
-| [`stress`](csharp/Tests/corpus/stress.asl) | 118.59 | 181.16 | 181.32 | 182.56 | 37.53 |
-| [`structstorage`](csharp/Tests/corpus/structstorage.asl) | 12.06 | 33.30 | 33.09 | 43.87 | 0.42 |
-| [`wordcount`](csharp/Tests/corpus/wordcount.asl) | 458.67 | 339.27 | 340.52 | 504.64 | 1,097.53 |
+| [`benchmark`](csharp/Tests/corpus/benchmark.asl) | 136.62 | 189.71 | 175.01 | 303.34 | 64.86 |
+| [`binarytrees`](csharp/Tests/corpus/binarytrees.asl) | 665.84 | 1,078.41 | 1,181.76 | 1,642.51 | 410.33 |
+| [`bulkcopy`](csharp/Tests/corpus/bulkcopy.asl) | 4.48 | 2.30 | 2.11 | 11.79 | 3.26 |
+| [`bulkfill`](csharp/Tests/corpus/bulkfill.asl) | 2.07 | 0.59 | 0.55 | 30.38 | 44.86 |
+| [`dispatch`](csharp/Tests/corpus/dispatch.asl) | 723.58 | 1,433.04 | 1,472.07 | 2,199.88 | 488.45 |
+| [`dynamiclookup`](csharp/Tests/corpus/dynamiclookup.asl) | 92.88 | 3.87 | 3.91 | 5.93 | 77.95 |
+| [`mandelbrot`](csharp/Tests/corpus/mandelbrot.asl) | 694.79 | 1,622.34 | 1,549.62 | 2,779.32 | 627.13 |
+| [`nbody`](csharp/Tests/corpus/nbody.asl) | 948.21 | 4,943.90 | 3,046.81 | 3,190.40 | 896.92 |
+| [`nqueens`](csharp/Tests/corpus/nqueens.asl) | 1,036.04 | 2,003.36 | 1,814.69 | 5,021.45 | 817.32 |
+| [`properties`](csharp/Tests/corpus/properties.asl) | 75.30 | 147.94 | 147.69 | 234.67 | 27.14 |
+| [`sort`](csharp/Tests/corpus/sort.asl) | 1,115.62 | 2,404.32 | 2,384.17 | 4,641.70 | 797.78 |
+| [`stress`](csharp/Tests/corpus/stress.asl) | 133.18 | 208.85 | 220.24 | 199.15 | 29.94 |
+| [`structstorage`](csharp/Tests/corpus/structstorage.asl) | 13.88 | 37.87 | 37.00 | 47.73 | 0.71 |
+| [`wordcount`](csharp/Tests/corpus/wordcount.asl) | 514.20 | 415.67 | 429.28 | 613.32 | 1,213.15 |
 
 </details>
 
 <details>
 <summary><strong>Loading compiled scripts</strong> · Time and memory</summary>
 
-A separate experiment on November 30, 2026 used the same precompiled N-body image before
-and after switching to a [standard library metadata catalog](csharp/Tools/library-metadata/).
-Medians cover three fresh processes per build. Only the last row uses an explicit garbage collection.
+The C# host loaded the same precompiled [N-body](csharp/Tests/corpus/nbody.asl) image
+using the [standard library metadata catalog](csharp/Tools/library-metadata/).
+Three fresh processes read, loaded and prepared the image without compiling ASL source.
+The timer excludes process startup. Three separate [diagnostic runs](csharp/Tools/cross-language/asl/DIAGNOSTICS.md)
+forced garbage collection after preparation to estimate retained managed memory.
+Only the last row uses those diagnostic runs.
 
-| Measurement | Before | With catalog |
+| Measurement | Median | Range |
 | --- | ---: | ---: |
-| Prepare the first image | 377.967 ms | 96.929 ms |
-| RSS after preparation | 96.766 MiB | 72.141 MiB |
-| RSS after one execution | 97.875 MiB | 72.844 MiB |
-| Retained managed memory after preparation | 22.700 MiB | 7.839 MiB |
+| Read, load and prepare the image | 83.441 ms | 83.099–84.895 ms |
+| Process RSS after preparation | 63.938 MiB | 63.922–64.078 MiB |
+| Process RSS after one execution | 64.781 MiB | 64.766–64.938 MiB |
+| Managed heap after collection with the image prepared | 2.488 MiB | 2.488–2.495 MiB |
 
 </details>
 
-These are saved measurements from development builds. Results vary with the host, hardware
-and workload. The [build commands](#documentation) include the local benchmark runner.
+<details>
+<summary>Reproduce the two 14-script tables</summary>
+
+Run these commands from the repository root on macOS with the
+[benchmark toolchains](csharp/Tools/cross-language/algorithms/#reproduce-the-comparison).
+The harness checks each result against the [expected output](csharp/Tests/golden/bench/).
+Use a fresh output folder for each run.
+
+```sh
+cd csharp/Tools/cross-language
+python3.14 run.py --build --languages asl --rounds 3 --warmups 8 --iterations 3 \
+  --output results/warm
+python3.14 summarize.py results/warm
+
+python3.14 csharp-mono/build.py
+python3.14 run.py --rounds 1 --iterations 1 --warmups 0 --python-warmups 0 \
+  --interpreter-warmups 0 --node-mode jitless --csharp-mode mono-interpreter \
+  --output results/first
+python3.14 summarize.py results/first
+```
+
+</details>
 
 ## Work with an AI assistant
 

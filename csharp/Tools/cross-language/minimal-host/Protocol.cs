@@ -1,4 +1,4 @@
-global using System;
+using System;
 
 // Intentionally no timing, JSON, hashing, reflection, GC or memory APIs in this child.
 // The parent measures it while it is waiting on these plain-text boundaries.
