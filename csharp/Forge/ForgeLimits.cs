@@ -278,12 +278,25 @@ internal static unsafe class ForgeLimits
         if (context->Deadline < 0)
         {
             context->Deadline = Stopwatch.GetTimestamp() - context->Deadline;
+            context->GcPause = GC.GetTotalPauseDuration().Ticks;
         }
-        else if (context->Deadline != 0 && Stopwatch.GetTimestamp() > context->Deadline)
+        else if (context->Deadline != 0 && Stopwatch.GetTimestamp() > context->Deadline && !PausedByGC(context))
         {
             double seconds = caller.TimeLimit[callerIndex] / (double)Stopwatch.Frequency;
             throw new ASLLimitException(ASLLimit.Time, $"the script ran longer than its limit of {seconds:0.###} s");
         }
+    }
+
+    /// <summary>A deadline passed: the garbage collector's pauses since the clock started (or since the last such
+    /// excuse) are not the script's time, so the deadline moves on by them. True when that puts it back ahead.</summary>
+    private static bool PausedByGC(ForgeContext* context)
+    {
+        long pause = GC.GetTotalPauseDuration().Ticks;
+        long paused = pause - context->GcPause;
+        if (paused <= 0) return false;
+        context->GcPause = pause;
+        context->Deadline += (long)(paused * (Stopwatch.Frequency / (double)TimeSpan.TicksPerSecond));
+        return Stopwatch.GetTimestamp() <= context->Deadline;
     }
 
     private static string Mb(long bytes) => $"{bytes / 1048576.0:0.#} MB";

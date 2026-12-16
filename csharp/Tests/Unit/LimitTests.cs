@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 namespace ASL.Tests.Unit;
 
 using System.Diagnostics;
@@ -205,6 +206,54 @@ public class LimitTests
         ASLLimitException stopped = Assert.Throws<ASLLimitException>(() => script.Call<int>("S.Program.spin"));
         Assert.Equal(ASLLimit.Time, stopped.Limit);
         Assert.InRange(clock.ElapsedMilliseconds, 40, 180);
+    }
+
+    [Fact]
+    public void TheGarbageCollectorsPausesAreNotTheScriptsTime()
+    {
+        // A host function whose time is all the garbage collector's (blocking full collections over a large live heap):
+        // a call that spends more than its 50 ms limit in such pauses goes on, its own loop still counted
+        using ASLScript script = ASLScript.Forge("""
+            module S
+            {
+                public class Native { public extern static function collect(): int; }
+                public class Program
+                {
+                    public static function run(): int
+                    {
+                        let n = 0;
+                        for (let i = 0; i < 1000; i++) { n = n + Native.collect(); }
+                        return n;
+                    }
+                    public static function spin(): int { let n = 0; while (true) { n = n + 1; } return n; }
+                }
+            }
+            """, new ASLOptions { FileName = "gc.asl", TimeLimit = TimeSpan.FromMilliseconds(50) });
+        var live = new List<object[]>();
+        for (int i = 0; i < 400; i++)
+        {
+            var block = new object[2000];
+            for (int j = 0; j < block.Length; j++) { block[j] = new byte[64]; }
+            live.Add(block);
+        }
+
+        TimeSpan start = GC.GetTotalPauseDuration();
+        script.Host.Bind("S.Native.collect", (_, _) =>
+        {
+            if (GC.GetTotalPauseDuration() - start < TimeSpan.FromMilliseconds(120))
+            {
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                return Value.Int(1);
+            }
+
+            return Value.Int(0);
+        });
+        int collections = script.Call<int>("S.Program.run");
+        GC.KeepAlive(live);
+        Assert.True(collections > 0);
+        Assert.True(GC.GetTotalPauseDuration() - start >= TimeSpan.FromMilliseconds(100), "the collections paused less than the limit: nothing tested");
+        ASLLimitException stopped = Assert.Throws<ASLLimitException>(() => script.Call<int>("S.Program.spin"));
+        Assert.Equal(ASLLimit.Time, stopped.Limit);
     }
 
     [Fact]

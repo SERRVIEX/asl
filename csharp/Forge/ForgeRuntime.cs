@@ -88,6 +88,10 @@ internal unsafe struct ForgeContext
 
     /// <summary>The owner whose call from the host is running: whose time limit the deadline is.</summary>
     public int Owner;
+
+    /// <summary>The process's total garbage-collector pause (TimeSpan ticks) when the deadline was last set or
+    /// moved: a pause since then is the runtime's, not the script's (ForgeLimits.Look).</summary>
+    public long GcPause;
 }
 
 /// <summary>The stack frames live on: one native block per thread, a callee's frame right after its caller's.</summary>
