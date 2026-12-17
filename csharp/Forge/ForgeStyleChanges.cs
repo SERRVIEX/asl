@@ -15,7 +15,7 @@ using ASL.Semantics;
 internal static unsafe class ForgeStyleChanges
 {
     // A field of an object type, as a style's entry is read from it
-    private sealed record Entry(string Name, int Index, BytecodeTypeKind Kind, ASLType Type);
+    private sealed record Entry(string Name, int Place, BytecodeTypeKind Kind, ASLType Type);
 
     // What an object's class is to a style: its entries (an object written { ... }); Live, a style that changes by itself,
     // told apart from the render (Commit.lives); or Other, which the library asks itself
@@ -102,7 +102,7 @@ internal static unsafe class ForgeStyleChanges
         if (ReferenceEquals(shape, Live)) return true;
         foreach (Entry entry in shape.Entries)
         {
-            ulong word = style[1 + entry.Index];
+            ulong word = ForgeCells.Read(style, entry.Place);
             if (entry.Kind != BytecodeTypeKind.Ptr || word != 0) Put(into, entry.Name, new Held(word, entry));
         }
 
@@ -142,7 +142,7 @@ internal static unsafe class ForgeStyleChanges
         {
             if (layout.StructFields[index] is not null) return Other;
             ASLType held = ForgeDynamic.Resolved(field.Type, type);
-            entries.Add(new Entry(field.Name, index, layout.References[index] ? BytecodeTypeKind.Ptr : BytecodeType.Of(held).Kind, held));
+            entries.Add(new Entry(field.Name, layout.Places[index], layout.References[index] ? BytecodeTypeKind.Ptr : BytecodeType.Of(held).Kind, held));
         }
 
         return new Shape([.. entries]);

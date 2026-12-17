@@ -280,6 +280,13 @@ pub trait ASLScript {
         Ok(-1)
     }
 
+    /// The memory this script holds now (bytes: what the last collection found it keeps, plus what it has made since
+    /// that the runtime has counted), against its [`ASLOptions::memory_limit`](super::asl_options::ASLOptions::memory_limit);
+    /// -1 when the backend does not count it.
+    fn memory_held(&self) -> i64 {
+        -1
+    }
+
     /// Calls one of the script's static methods: `qualified_name` its name, module and type included
     /// (`Game.Rules.Double`). What it returned, or what the script threw.
     ///

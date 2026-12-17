@@ -30,7 +30,7 @@ impl ForgeLibrary {
         let native: Native = match format!("{}({}){}", rest, arguments, returns).as_str() {
             // double
             "abs(d)d" => Self::d1(Self::abs_d),
-            "sqrt(d)d" => Self::d1(f64::sqrt),
+            "sqrt(d)d" => Self::d1(Self::sqrt_d),
             "cbrt(d)d" => Self::d1(f64::cbrt),
             "exp(d)d" => Self::d1(f64::exp),
             "log(d)d" => Self::d1(f64::ln),
@@ -42,10 +42,10 @@ impl ForgeLibrary {
             "asin(d)d" => Self::d1(f64::asin),
             "acos(d)d" => Self::d1(f64::acos),
             "atan(d)d" => Self::d1(f64::atan),
-            "floor(d)d" => Self::d1(f64::floor),
-            "ceil(d)d" => Self::d1(f64::ceil),
+            "floor(d)d" => Self::d1(Self::floor_d),
+            "ceil(d)d" => Self::d1(Self::ceil_d),
             "round(d)d" => Self::d1(Self::round_d),
-            "truncate(d)d" => Self::d1(f64::trunc),
+            "truncate(d)d" => Self::d1(Self::trunc_d),
             "clamp01(d)d" => Self::d1(Self::clamp01_d),
             "degrees(d)d" => Self::d1(Self::degrees_d),
             "radians(d)d" => Self::d1(Self::radians_d),
@@ -160,6 +160,32 @@ impl ForgeLibrary {
         true
     }
 
+    /// Each handler that calls the function in its table, with the Rust type that takes and gives and how many it takes.
+    pub(crate) fn math_handlers() -> [(ForgeHandler, &'static str, &'static str); 11] {
+        [
+            (Self::run_d1, "f64", "1"),
+            (Self::run_d2, "f64", "2"),
+            (Self::run_d3, "f64", "3"),
+            (Self::run_f1, "f32", "1"),
+            (Self::run_f2, "f32", "2"),
+            (Self::run_f3, "f32", "3"),
+            (Self::run_i1, "i32", "1"),
+            (Self::run_i2, "i32", "2"),
+            (Self::run_i3, "i32", "3"),
+            (Self::run_l1, "i64", "1"),
+            (Self::run_l2, "i64", "2"),
+        ]
+    }
+
+    /// The Rust method a math function is, where compiled code had better call that: the host's compiler knows it as
+    /// one instruction. Empty for any other.
+    pub(crate) fn math_name(function: *mut i64) -> &'static str {
+        type Function = fn(f64) -> f64;
+        let named: [(Function, &str); 4] =
+            [(Self::sqrt_d, "sqrt"), (Self::floor_d, "floor"), (Self::ceil_d, "ceil"), (Self::trunc_d, "trunc")];
+        named.iter().find(|(known, _)| *known as usize == function as usize).map_or("", |&(_, name)| name)
+    }
+
     fn letter(r#type: &ASLType) -> char {
         match r#type.kind() {
             TypeKind::Double => 'd',
@@ -243,18 +269,21 @@ impl ForgeLibrary {
         value as i64 as u64
     }
 
+    #[inline(never)]
     unsafe fn run_d1(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let call: fn(f64) -> f64 = std::mem::transmute((*ip).table);
         Self::set_word(f, (*ip).a, Self::of_double(call(Self::d(Self::word(f, (*ip).b)))));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn run_d2(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let call: fn(f64, f64) -> f64 = std::mem::transmute((*ip).table);
         Self::set_word(f, (*ip).a, Self::of_double(call(Self::d(Self::word(f, (*ip).b)), Self::d(Self::word(f, (*ip).c)))));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn run_d3(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let call: fn(f64, f64, f64) -> f64 = std::mem::transmute((*ip).table);
         let value = call(Self::d(Self::word(f, (*ip).b)), Self::d(Self::word(f, (*ip).c)), Self::d(Self::word(f, (*ip).d)));
@@ -262,18 +291,21 @@ impl ForgeLibrary {
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn run_f1(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let call: fn(f32) -> f32 = std::mem::transmute((*ip).table);
         Self::set_word(f, (*ip).a, Self::of_float(call(Self::f(Self::word(f, (*ip).b)))));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn run_f2(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let call: fn(f32, f32) -> f32 = std::mem::transmute((*ip).table);
         Self::set_word(f, (*ip).a, Self::of_float(call(Self::f(Self::word(f, (*ip).b)), Self::f(Self::word(f, (*ip).c)))));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn run_f3(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let call: fn(f32, f32, f32) -> f32 = std::mem::transmute((*ip).table);
         let value = call(Self::f(Self::word(f, (*ip).b)), Self::f(Self::word(f, (*ip).c)), Self::f(Self::word(f, (*ip).d)));
@@ -281,12 +313,14 @@ impl ForgeLibrary {
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn run_i1(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let call: fn(i32) -> i32 = std::mem::transmute((*ip).table);
         Self::set_word(f, (*ip).a, Self::of_int(call(Self::word(f, (*ip).b) as i64 as i32)));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn run_i2(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let call: fn(i32, i32) -> i32 = std::mem::transmute((*ip).table);
         let value = call(Self::word(f, (*ip).b) as i64 as i32, Self::word(f, (*ip).c) as i64 as i32);
@@ -294,6 +328,7 @@ impl ForgeLibrary {
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn run_i3(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let call: fn(i32, i32, i32) -> i32 = std::mem::transmute((*ip).table);
         let value = call(
@@ -305,60 +340,70 @@ impl ForgeLibrary {
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn run_l1(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let call: fn(i64) -> i64 = std::mem::transmute((*ip).table);
         Self::set_word(f, (*ip).a, call(Self::word(f, (*ip).b) as i64) as u64);
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn run_l2(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let call: fn(i64, i64) -> i64 = std::mem::transmute((*ip).table);
         Self::set_word(f, (*ip).a, call(Self::word(f, (*ip).b) as i64, Self::word(f, (*ip).c) as i64) as u64);
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn sign_of_d(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let x = Self::d(Self::word(f, (*ip).b));
         Self::set_word(f, (*ip).a, Self::of_int(if x < 0.0 { -1 } else if x > 0.0 { 1 } else { 0 }));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn sign_of_f(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let x = Self::f(Self::word(f, (*ip).b));
         Self::set_word(f, (*ip).a, Self::of_int(if x < 0.0 { -1 } else if x > 0.0 { 1 } else { 0 }));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn sign_of_l(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let x = Self::word(f, (*ip).b) as i64;
         Self::set_word(f, (*ip).a, Self::of_int(if x < 0 { -1 } else if x > 0 { 1 } else { 0 }));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn floor_to_int_d(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = IntegerConversion::from_real(Self::d(Self::word(f, (*ip).b)).floor()) as i32;
         Self::set_word(f, (*ip).a, Self::of_int(value));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn floor_to_int_f(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = IntegerConversion::from_real((Self::f(Self::word(f, (*ip).b)) as f64).floor()) as i32;
         Self::set_word(f, (*ip).a, Self::of_int(value));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn ceil_to_int_f(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = IntegerConversion::from_real((Self::f(Self::word(f, (*ip).b)) as f64).ceil()) as i32;
         Self::set_word(f, (*ip).a, Self::of_int(value));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn ceil_to_int_d(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = IntegerConversion::from_real(Self::d(Self::word(f, (*ip).b)).ceil()) as i32;
         Self::set_word(f, (*ip).a, Self::of_int(value));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn round_to_int_d(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         // Math.Round(x, MidpointRounding.AwayFromZero) is Rust's round
         let value = IntegerConversion::from_real(Self::d(Self::word(f, (*ip).b)).round()) as i32;
@@ -366,6 +411,7 @@ impl ForgeLibrary {
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn round_to_int_f(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         // Math.Round(x, MidpointRounding.AwayFromZero) is Rust's round
         let value = IntegerConversion::from_real((Self::f(Self::word(f, (*ip).b)) as f64).round()) as i32;
@@ -374,6 +420,7 @@ impl ForgeLibrary {
     }
 
     // Within a millionth of the larger, or eight epsilons (0.00001 each)
+    #[inline(never)]
     unsafe fn approximately_f(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         // As the library wrote it: a double literal times a float is a double, so the bound is one
         let (a, b) = (Self::f(Self::word(f, (*ip).b)), Self::f(Self::word(f, (*ip).c)));
@@ -383,6 +430,7 @@ impl ForgeLibrary {
     }
 
     // Within a billionth of the larger, or 1e-12 near zero
+    #[inline(never)]
     unsafe fn approximately_d(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let (a, b) = (Self::d(Self::word(f, (*ip).b)), Self::d(Self::word(f, (*ip).c)));
         let bound = (1e-9 * a.abs().max(b.abs())).max(1e-12);
@@ -390,11 +438,13 @@ impl ForgeLibrary {
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn is_na_n_d(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::set_word(f, (*ip).a, if Self::d(Self::word(f, (*ip).b)).is_nan() { 1 } else { 0 });
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn is_finite_d(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::set_word(f, (*ip).a, if Self::d(Self::word(f, (*ip).b)).is_finite() { 1 } else { 0 });
         ip.add(1)
@@ -404,6 +454,28 @@ impl ForgeLibrary {
 
     fn log_of_d(x: f64, base: f64) -> f64 {
         x.ln() / base.ln()
+    }
+
+    // Told apart by their addresses (math_name), so one copy of each
+
+    #[inline(never)]
+    fn sqrt_d(x: f64) -> f64 {
+        x.sqrt()
+    }
+
+    #[inline(never)]
+    fn floor_d(x: f64) -> f64 {
+        x.floor()
+    }
+
+    #[inline(never)]
+    fn ceil_d(x: f64) -> f64 {
+        x.ceil()
+    }
+
+    #[inline(never)]
+    fn trunc_d(x: f64) -> f64 {
+        x.trunc()
     }
 
     // IEEE's: the sign bit cleared, so -0 is 0

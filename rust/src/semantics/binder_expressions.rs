@@ -118,8 +118,14 @@ impl Binder {
                 literal.set_int_value(Literals::character(&syntax.text) as i64);
             }
 
-            TokenKind::FloatLiteral | TokenKind::DoubleLiteral => {
-                literal.set_type(if syntax.literal == TokenKind::FloatLiteral { self.types.float() } else { self.types.double() });
+            // Rounded here, so that everything made of it starts from what a float holds
+            TokenKind::FloatLiteral => {
+                literal.set_type(self.types.float());
+                literal.set_real_value(Literals::real(&syntax.text) as f32 as f64);
+            }
+
+            TokenKind::DoubleLiteral => {
+                literal.set_type(self.types.double());
                 literal.set_real_value(Literals::real(&syntax.text));
             }
 
@@ -205,7 +211,7 @@ impl Binder {
                     set_field: value,
                     set_type: held,
                     set_span: syntax.span,
-                    set_category: ValueCategory::Variable,
+                    set_category: if local.is_const() { ValueCategory::ReadOnly } else { ValueCategory::Variable },
                 })
                 .into();
             }

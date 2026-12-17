@@ -140,6 +140,9 @@ public sealed class AggregateType : ASLType
     /// <summary>The type arguments applied, or empty when there are none.</summary>
     public IReadOnlyList<ASLType> TypeArguments { get; }
 
+    /// <summary>The type made from the definition for these arguments, once it is: what an object of it is laid out as.</summary>
+    internal TypeSymbol? Constructed { get; set; }
+
     /// <summary>True when type arguments were applied.</summary>
     public bool IsGenericInstance => TypeArguments.Count > 0;
 
@@ -413,9 +416,6 @@ public sealed class TypeSystem
 
     /// <summary>The type of the null literal.</summary>
     public ASLType Null => _primitives[(int)TypeKind.Null];
-
-    /// <summary>How many constructed types are interned.</summary>
-    public int InternedCount => _aggregates.Count + _parameters.Count + _arrays.Count + _nullables.Count;
 
     /// <summary>Forgets every interned type made of a script's classes, once the script is gone.</summary>
     /// <param name="owned">The script's classes.</param>

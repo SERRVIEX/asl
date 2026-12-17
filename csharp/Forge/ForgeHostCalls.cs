@@ -4,6 +4,7 @@ using System.Collections.Generic;
 
 namespace ASL.Forge;
 
+using ASL.Bytecode;
 using ASL.Runtime;
 using ASL.Semantics;
 
@@ -28,6 +29,9 @@ internal static unsafe class ForgeHostCalls
     public const int KindReal = 1;
     public const int KindReference = 2;
     public const int KindNothing = 3;
+
+    /// <summary>A plain struct: this and its class's id.</summary>
+    public const int KindStruct = 4;
 
     private static readonly List<HostSite?> Sites = [];
     private static readonly Stack<int> FreeSites = [];
@@ -94,11 +98,16 @@ internal static unsafe class ForgeHostCalls
         for (int i = 0; i < arguments.Length; i++)
         {
             ulong word = f[site.Words[i]];
-            if (site.Kinds[i] != KindReference)
+            int owner = ((ForgeCallee*)f[ForgeStack.CalleeWord])->Owner;
+            if (site.Kinds[i] >= KindStruct)
+            {
+                if (word != 0) arguments[i] = ForgeValues.StructOf((ulong*)word, ForgeTypes.TypeOf(site.Kinds[i] - KindStruct), owner);
+            }
+            else if (site.Kinds[i] != KindReference)
             {
                 arguments[i] = Value.Int((long)word);
             }
-            else if (!ForgeValues.TryValue((ulong*)word, out arguments[i], ((ForgeCallee*)f[ForgeStack.CalleeWord])->Owner))
+            else if (!ForgeValues.TryValue((ulong*)word, out arguments[i], owner))
             {
                 return ForgeExceptions.Raise(ip, f, "System.NotImplementedException",
                     $"'{site.Name}' was given something the host cannot read");
@@ -134,7 +143,7 @@ internal static unsafe class ForgeHostCalls
                 break;
             case KindReference:
                 ulong* made = ForgeValues.Made(f, produced, site.Type);
-                if (made == null && !produced.IsNull)
+                if ((made == null && !produced.IsNull) || (made != null && Layout.StructOf(site.Type) is { } given && !ForgeValues.IsOf(made, given)))
                 {
                     return ForgeExceptions.Raise(ip, f, "System.NotImplementedException",
                         $"'{site.Name}' gave back something Forge cannot hold");

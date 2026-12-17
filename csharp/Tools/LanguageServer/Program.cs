@@ -211,7 +211,7 @@ internal static partial class Program
                 ["completionProvider"] = new JsonObject { ["triggerCharacters"] = new JsonArray(".", "<", " "), ["resolveProvider"] = true, ["completionItem"] = new JsonObject { ["labelDetailsSupport"] = true } },
                 ["signatureHelpProvider"] = new JsonObject { ["triggerCharacters"] = new JsonArray("(", ","), ["retriggerCharacters"] = new JsonArray(",") },
             },
-            ["serverInfo"] = new JsonObject { ["name"] = "asl-lsp", ["version"] = "0.1.0" },
+            ["serverInfo"] = new JsonObject { ["name"] = "asl-lsp", ["version"] = "1.0.0" },
         };
     }
 

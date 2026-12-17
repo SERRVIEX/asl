@@ -40,38 +40,6 @@ public sealed class TypeLayout
     public int Size { get; set; }
 }
 
-/// <summary>Where one static field sits.</summary>
-/// <param name="At">A byte offset into the data block, or a slot index into the reference block.</param>
-/// <param name="Width">How many bytes it occupies.</param>
-/// <param name="IsReference">Whether it lives in the reference block.</param>
-/// <param name="IsFloat">Whether four bytes there are a float.</param>
-/// <param name="Boxed">The struct this static holds, whose box occupies its reference slot.</param>
-public readonly record struct StaticPlacement(
-    int At, int Width, bool IsReference, bool IsFloat, TypeSymbol? Boxed = null);
-
-/// <summary>Where a type's static fields live.</summary>
-/// <remarks>
-/// Two blocks, split by whether the collector has to look at the thing at all: one holds machine
-/// values and is never scanned, the other holds references and is scanned whole as a flat array with
-/// no question asked per field. That split is the point — the decision "does this trace" is made once,
-/// here, instead of on every field at every collection. Asking it late is how a <c>static bool</c>
-/// comes to be followed as an address.
-/// </remarks>
-public sealed class StaticLayout
-{
-    /// <summary>Where each static sits.</summary>
-    public Dictionary<FieldSymbol, StaticPlacement> Fields { get; } = [];
-
-    /// <summary>Reference slots that hold a boxed struct, and the struct in each.</summary>
-    public List<(int Slot, TypeSymbol Struct)> Boxes { get; } = [];
-
-    /// <summary>How many bytes the data block takes.</summary>
-    public int DataSize { get; set; }
-
-    /// <summary>How many slots the reference block takes.</summary>
-    public int ReferenceCount { get; set; }
-}
-
 /// <summary>How types are laid out in memory.</summary>
 public static class Layout
 {
@@ -141,50 +109,6 @@ public static class Layout
             ? definition
             : null;
 
-    /// <summary>
-    /// Whether a struct can live directly in an eight-byte value, with no heap object behind it.
-    /// </summary>
-    /// <param name="type">The struct.</param>
-    /// <returns>Whether its bits ARE the value.</returns>
-    /// <remarks>
-    /// Two conditions, and both are what make it safe rather than merely small: it fits in eight
-    /// bytes, so the bits are the value; and it holds no references, so the collector never has to
-    /// look inside one.
-    /// </remarks>
-    public static bool IsScalarStruct(TypeSymbol? type)
-    {
-        if (type is not { AggregateKind: AggregateKind.Struct })
-        {
-            return false;
-        }
-
-        // Walked directly rather than through the layout, because the layout asks this question when
-        // it sizes a field and the two would call each other forever.
-        int bytes = 0;
-        foreach (FieldSymbol field in type.Members.OfType<FieldSymbol>())
-        {
-            if (field.IsStatic)
-            {
-                continue;
-            }
-
-            // A reference inside would have to be traced, and a value with no object has nothing to
-            // trace it through.
-            if (TracesAsReference(field.Type))
-            {
-                return false;
-            }
-
-            bytes += WidthOf(field.Type);
-            if (bytes > 8)
-            {
-                return false;
-            }
-        }
-
-        return bytes is > 0 and <= 8;
-    }
-
     /// <summary>Lays out one type's instance fields.</summary>
     /// <param name="type">The type.</param>
     /// <returns>Its layout.</returns>
@@ -228,59 +152,6 @@ public static class Layout
         }
 
         layout.Size = (next + alignment - 1) / alignment * alignment;
-        return layout;
-    }
-
-    /// <summary>Lays out one type's static fields.</summary>
-    /// <param name="type">The type.</param>
-    /// <returns>Its static layout.</returns>
-    /// <remarks>
-    /// Statics are <b>not</b> inherited: they belong to the type that declared them, so this walks
-    /// one type rather than a base chain. A struct static is boxed and its box goes in the reference
-    /// block, so what it holds is traced by its own layout — the same code that traces every other
-    /// object — rather than by a rule that exists only for statics.
-    /// </remarks>
-    public static StaticLayout StaticsOf(TypeSymbol type)
-    {
-        var layout = new StaticLayout();
-        var declared = type.Members.OfType<FieldSymbol>().Where(f => f.IsStatic).ToList();
-
-        // References first, so the two blocks are filled in one pass and the widest-first packing
-        // below has only machine values left to sort.
-        foreach (FieldSymbol field in declared)
-        {
-            TypeSymbol? nested = StructOf(field.Type);
-            if (nested is null && !TracesAsReference(field.Type))
-            {
-                continue;
-            }
-
-            int slot = layout.ReferenceCount++;
-            layout.Fields[field] = new StaticPlacement(slot, 8, true, false, nested);
-            if (nested is not null)
-            {
-                layout.Boxes.Add((slot, nested));
-            }
-        }
-
-        var plain = declared
-            .Where(f => !layout.Fields.ContainsKey(f))
-            .OrderByDescending(WidthOf)
-            .ToList();
-
-        int next = 0;
-        foreach (FieldSymbol field in plain)
-        {
-            int width = WidthOf(field.Type);
-            int align = width > 8 ? 8 : System.Math.Max(width, 1);
-            next = (next + align - 1) / align * align;
-
-            layout.Fields[field] = new StaticPlacement(
-                next, System.Math.Min(width, 8), false, field.Type.Kind == TypeKind.Float);
-            next += width;
-        }
-
-        layout.DataSize = next;
         return layout;
     }
 

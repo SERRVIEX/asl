@@ -42,7 +42,7 @@ internal static unsafe class ForgeHandles
         }
 
         RuntimeLayout layout = RuntimeLayout.Of(known.Handle);
-        var made = (ulong*)known.Module.Allocate((1 + layout.Shapes.Length) * sizeof(ulong));
+        var made = (ulong*)known.Module.Allocate(layout.Size * sizeof(ulong));
         made[0] = Sweeper.ImmortalBit | Sweeper.Header(Sweeper.KindObject, (ulong)known.Module.TypeId(known.Handle));
         int prefix = 0;
         while (prefix < qualifiedName.Length && (char.IsLetterOrDigit(qualifiedName[prefix]) || qualifiedName[prefix] is '_' or '.')) prefix++;
@@ -97,7 +97,7 @@ internal static unsafe class ForgeHandles
         TypeSymbol type = ForgeTypes.TypeOf((int)id);
         if (!type.IsBuiltIn || type.Name != Builtins.TypeHandleName) return null;
         FieldSymbol symbol = type.Members.OfType<FieldSymbol>().First(f => f.Name == field);
-        return ForgeStrings.Span((ulong*)value[1 + RuntimeLayout.IndexOf(type, symbol)]).ToString();
+        return ForgeStrings.Span((ulong*)value[RuntimeLayout.WordOf(type, symbol)]).ToString();
     }
 
     // Its kind, as flags: a declared type's from its declaration, the primitives' and arrays' from their names
@@ -119,22 +119,22 @@ internal static unsafe class ForgeHandles
 
     private static void Flag(ulong* made, (ForgeModule Module, TypeSymbol Handle, Dictionary<string, nint> Made) known, string field, bool value)
     {
-        if (FieldIndex(known, field) is int index)
+        if (FieldWord(known, field) is int word)
         {
-            made[1 + index] = value ? 1UL : 0UL;
+            made[word] = value ? 1UL : 0UL;
         }
     }
 
-    private static int? FieldIndex((ForgeModule Module, TypeSymbol Handle, Dictionary<string, nint> Made) known, string field)
+    private static int? FieldWord((ForgeModule Module, TypeSymbol Handle, Dictionary<string, nint> Made) known, string field)
         => known.Handle.Members.OfType<FieldSymbol>().FirstOrDefault(f => string.Equals(f.Name, field, StringComparison.Ordinal)) is { } symbol
-            ? RuntimeLayout.IndexOf(known.Handle, symbol)
+            ? RuntimeLayout.WordOf(known.Handle, symbol)
             : null;
 
     private static void Write(ulong* made, (ForgeModule Module, TypeSymbol Handle, Dictionary<string, nint> Made) known, string field, string text)
     {
-        if (FieldIndex(known, field) is int index)
+        if (FieldWord(known, field) is int word)
         {
-            made[1 + index] = (ulong)ForgeStrings.Constant(known.Module, text);
+            made[word] = (ulong)ForgeStrings.Constant(known.Module, text);
         }
     }
 }

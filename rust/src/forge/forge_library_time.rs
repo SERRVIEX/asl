@@ -149,6 +149,7 @@ impl ForgeLibrary {
         Self::part(Self::floor_div(millis, 1000), 60)
     }
 
+    #[inline(never)]
     unsafe fn date_days_from_civil(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let year = Self::word(f, (*ip).b) as i64 as i32 as i64;
         let month = Self::word(f, (*ip).c) as i64 as i32 as i64;
@@ -156,50 +157,61 @@ impl ForgeLibrary {
         Self::answer_long(ip, f, Self::carried_days(year, month, day))
     }
 
+    #[inline(never)]
     unsafe fn date_year_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_long(ip, f, Self::civil(Self::days_of(Self::word(f, (*ip).b) as i64)).0 as i32 as i64)
     }
 
+    #[inline(never)]
     unsafe fn date_month_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_long(ip, f, Self::civil(Self::days_of(Self::word(f, (*ip).b) as i64)).1 as i32 as i64)
     }
 
+    #[inline(never)]
     unsafe fn date_day_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_long(ip, f, Self::civil(Self::days_of(Self::word(f, (*ip).b) as i64)).2 as i32 as i64)
     }
 
+    #[inline(never)]
     unsafe fn date_hour_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_long(ip, f, Self::hour(Self::word(f, (*ip).b) as i64) as i64)
     }
 
+    #[inline(never)]
     unsafe fn date_minute_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_long(ip, f, Self::minute(Self::word(f, (*ip).b) as i64) as i64)
     }
 
+    #[inline(never)]
     unsafe fn date_second_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_long(ip, f, Self::second(Self::word(f, (*ip).b) as i64) as i64)
     }
 
+    #[inline(never)]
     unsafe fn date_millisecond_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_long(ip, f, Self::part(Self::word(f, (*ip).b) as i64, 1000) as i64)
     }
 
     // 0 is Sunday (1970-01-01 was a Thursday)
+    #[inline(never)]
     unsafe fn date_day_of_week_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_long(ip, f, Self::part(Self::days_of(Self::word(f, (*ip).b) as i64) + 4, 7) as i64)
     }
 
+    #[inline(never)]
     unsafe fn date_day_of_year_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let days = Self::days_of(Self::word(f, (*ip).b) as i64);
         let first = Self::days_from_civil(Self::civil(days).0, 1, 1);
         Self::answer_long(ip, f, (days - first) as i32 as i64 + 1)
     }
 
+    #[inline(never)]
     unsafe fn date_is_leap_year(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_bool(ip, f, Self::is_leap(Self::word(f, (*ip).b) as i64 as i32 as i64))
     }
 
     // A month out of its range carried over into the year, as fromParts carries it
+    #[inline(never)]
     unsafe fn date_days_in_month(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let year = Self::word(f, (*ip).b) as i64 as i32 as i64;
         let month = Self::word(f, (*ip).c) as i64 as i32 as i64;
@@ -208,6 +220,7 @@ impl ForgeLibrary {
     }
 
     // A month later is not thirty days later: the 31st of January plus a month is the last day of February
+    #[inline(never)]
     unsafe fn date_months_added(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let millis = Self::word(f, (*ip).b) as i64;
         let (year, month, day) = Self::civil(Self::days_of(millis));
@@ -226,15 +239,18 @@ impl ForgeLibrary {
         Self::answer_long(ip, f, moved + Self::part(millis, 1000) as i64)
     }
 
+    #[inline(never)]
     unsafe fn date_day_start(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_long(ip, f, Self::days_of(Self::word(f, (*ip).b) as i64) * Self::MILLIS_A_DAY)
     }
 
+    #[inline(never)]
     unsafe fn date_month_start(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let (year, month, _) = Self::civil(Self::days_of(Self::word(f, (*ip).b) as i64));
         Self::answer_long(ip, f, Self::millis_of(year, month, 1, 0, 0, 0))
     }
 
+    #[inline(never)]
     unsafe fn date_month_end(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let (year, month, _) = Self::civil(Self::days_of(Self::word(f, (*ip).b) as i64));
         Self::answer_long(ip, f, Self::millis_of(year, month, Self::days_in(year, month) as i64, 23, 59, 59))
@@ -245,6 +261,7 @@ impl ForgeLibrary {
     }
 
     // ISO-8601, which sorts as text in the order it sorts as time
+    #[inline(never)]
     unsafe fn date_iso(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let millis = Self::word(f, (*ip).b) as i64;
         let (year, month, day) = Self::civil(Self::days_of(millis));
@@ -263,6 +280,7 @@ impl ForgeLibrary {
     // The date format, in the language's names and separators: `dddd, d MMMM yyyy`, `ddd`, `MMM`, `HH:mm`, `tt`, or
     // a standard one (`D`, `t`...). An instant outside the years 1 to 9999, where the host has no date, is written by
     // the library's own subset (yyyy MMMM MMM dddd ddd MM dd HH mm ss) in the same names.
+    #[inline(never)]
     unsafe fn date_formatted(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let millis = Self::word(f, (*ip).b) as i64;
         let pattern: Vec<u16> = ForgeStrings::span(Self::r#ref(f, (*ip).c)).to_vec();
@@ -310,12 +328,14 @@ impl ForgeLibrary {
     }
 
     // In the language's names; `short` the abbreviated one ("Mon", "Jan")
+    #[inline(never)]
     unsafe fn date_day_name_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let culture = Self::culture(f, (*ip).c);
         let name = Self::day_name(Self::word(f, (*ip).b) as i64, &culture, Self::word(f, (*ip).d) != 0);
         Self::answer_str(ip, f, &name)
     }
 
+    #[inline(never)]
     unsafe fn date_month_name_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let culture = Self::culture(f, (*ip).c);
         let name = Self::month_name(Self::word(f, (*ip).b) as i64, &culture, Self::word(f, (*ip).d) != 0);
@@ -325,6 +345,7 @@ impl ForgeLibrary {
     // ISO-8601, UTC unless an offset says otherwise: `yyyy-MM-dd`, then (after `T` or a space) `HH:mm`, `:ss`, `.fff`
     // (milliseconds; finer digits read and dropped), and `Z` or an offset (`+02:00`, `-0530`, `+01`). Every part
     // digits only and in its range, the day one its month has; anything else, or anything after, is not a date
+    #[inline(never)]
     unsafe fn date_parsed_millis(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         Self::answer_long(ip, f, if text.is_null() { Self::NOT_A_DATE } else { Self::parsed_millis(ForgeStrings::span(text)) })

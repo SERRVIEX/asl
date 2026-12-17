@@ -20,6 +20,22 @@ asl-run --bench                   # the benchmarks
 A promise the script returns is waited for, and the event loop runs on while timers wait, so a script's `setTimeout`
 runs before the tool ends.
 
+### Running compiled
+
+<!-- keywords: --aot -->
+
+`--aot` writes the programs' functions as C# and does not run them. Build that file into
+`asl-run`, by its full path, and they run compiled:
+
+```sh
+asl-run hello.asl --aot /tmp/Compiled.cs                                  # a file or a folder
+dotnet build Tools/asl-run -c Release -p:AOT=/tmp/Compiled.cs             # in csharp/
+asl-run hello.asl                                                         # its last line counts the functions compiled and interpreted
+dotnet build Tools/asl-run -c Release                                     # asl-run without them again
+```
+
+These options are the C# `asl-run`'s. An app's build does this by itself: [Hosting](#hosting).
+
 ## Warnings
 
 <!-- keywords: warning, lint, asl-ignore -->

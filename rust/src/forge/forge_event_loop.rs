@@ -89,6 +89,7 @@ impl ForgeEventLoop {
     }
 
     // EventLoop.wake(): the script that called it has microtasks to drain
+    #[inline(never)]
     pub unsafe fn wake(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let owner = (*(*f.add(ForgeStack::CALLEE_WORD) as *mut ForgeCallee)).owner;
         (*ensure_page(owner)).woken[(owner & PAGE_MASK) as usize] = true;

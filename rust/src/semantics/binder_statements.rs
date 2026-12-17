@@ -135,7 +135,7 @@ impl Binder {
         let mut boxes: Vec<BoundStatement> = Vec::new();
         let parameters = self.method.as_ref().map(|m| m.parameters()).unwrap_or_default();
         for parameter in parameters {
-            if parameter.mode() != ParameterMode::Value || !self.shared.contains(&parameter.scope_name()) {
+            if parameter.mode() != ParameterMode::Value || !self.is_shared(&parameter.scope_name(), &parameter.r#type(), false) {
                 continue;
             }
 
@@ -221,13 +221,8 @@ impl Binder {
     /// A field with no type written (`const Rows = Make();`): its initializer bound, its type that value's.
     pub fn infer_field(&mut self, field: &FieldSymbol) {
         let mut value = field.initializer().map(|initializer| self.bind_expression(Some(&initializer)));
-        if let Some(BoundExpression::AnonymousMethod(anonymous)) = &value {
-            if anonymous.r#type().kind() == TypeKind::Any {
-                if let Some(natural) = self.natural_delegate(anonymous) {
-                    let converted = self.convert(value.clone().unwrap(), &natural, field.span());
-                    value = Some(converted);
-                }
-            }
+        if let Some(natural) = value.as_ref().and_then(|v| self.function_type(v)) {
+            value = value.map(|v| self.convert(v, &natural, field.span()));
         }
 
         let value = value.map(|v| self.natural(v));
@@ -541,61 +536,70 @@ impl Binder {
     /// An anonymous function's own type, when nothing says what it should be: the library's
     /// `Func` of its parameter types and what it returns, or `Action` when it returns nothing.
     pub(crate) fn natural_delegate(&mut self, anonymous: &BoundAnonymousMethod) -> Option<ASLType> {
-        let mut arguments: Vec<ASLType> = anonymous.parameters().iter().map(|p| p.r#type()).collect();
-        let returned: Option<BoundExpression> = anonymous.returns().iter().find_map(|r| r.value());
-        let is_null = |value: &Option<BoundExpression>| matches!(value, Some(BoundExpression::Literal(literal)) if literal.is_null());
+        let parameters: Vec<ASLType> = anonymous.parameters().iter().map(|p| p.r#type()).collect();
 
         // What it was written to give back
         if let Some(written) = anonymous.written_return() {
-            if !written.is_void() {
-                arguments.push(written.clone());
-            }
-            let kind = if written.is_void() { "System.Action" } else { "System.Func" };
-            let limit = if written.is_void() { 4 } else { 5 };
-            if arguments.len() <= limit {
-                if let Some(own) = self.compilation.find_type(kind, arguments.len() as i32) {
-                    if own.own_arity() == arguments.len() as i32 {
-                        return Some(self.types.aggregate(&own, &arguments).into());
-                    }
-                }
-            }
+            return self.delegate_of(parameters, written);
+        }
+
+        // A null says nothing about the type it would be
+        let returned: Option<BoundExpression> = anonymous.returns().iter().find_map(|r| r.value());
+        if returned.as_ref().is_some_and(|r| r.is_error() || matches!(r, BoundExpression::Literal(literal) if literal.is_null())) {
             return None;
         }
 
-        // An async one: a function giving back the promise of what it returns
-        if anonymous.is_async() {
-            if is_null(&returned) || returned.as_ref().is_some_and(|r| r.is_error()) {
-                return None;
-            }
-            let result = returned.as_ref().map_or_else(|| self.types.void(), |r| r.r#type());
-            arguments.push(self.promise_of(&result));
-            return match self.compilation.find_type("System.Func", arguments.len() as i32) {
-                Some(func) if func.own_arity() == arguments.len() as i32 && arguments.len() <= 5 => {
-                    Some(self.types.aggregate(&func, &arguments).into())
-                }
-                _ => None,
-            };
+        // An async one gives back the promise of what it returns
+        let result = returned.map_or_else(|| self.types.void(), |r| r.r#type());
+        let result = if anonymous.is_async() { self.promise_of(&result) } else { result };
+        self.delegate_of(parameters, result)
+    }
+
+    // The library's Func of these parameters and what is returned, or its Action when nothing is; None when they are too many
+    fn delegate_of(&mut self, mut arguments: Vec<ASLType>, returned: ASLType) -> Option<ASLType> {
+        let (name, most) = if returned.is_void() { ("System.Action", 4) } else { ("System.Func", 5) };
+        if !returned.is_void() {
+            arguments.push(returned);
         }
-
-        if let Some(value) = &returned {
-            // A null says nothing about the type it would be
-            if is_null(&returned) || value.is_error() {
-                return None;
-            }
-
-            arguments.push(value.r#type());
-        }
-
-        let name = if returned.is_none() { "System.Action" } else { "System.Func" };
-        if arguments.len() > (if returned.is_none() { 4 } else { 5 }) {
+        if arguments.len() > most {
             return None;
         }
+
         let definition = self.compilation.find_type(name, arguments.len() as i32)?;
-        if definition.own_arity() != arguments.len() as i32 {
+        (definition.own_arity() == arguments.len() as i32).then(|| self.types.aggregate(&definition, &arguments).into())
+    }
+
+    // The type of a function nothing gives one: written in place, or a method named and not called
+    fn function_type(&mut self, value: &BoundExpression) -> Option<ASLType> {
+        match value {
+            BoundExpression::AnonymousMethod(anonymous) if anonymous.r#type().kind() == TypeKind::Any => self.natural_delegate(anonymous),
+            BoundExpression::MethodReference(reference) => self.method_delegate(reference),
+            _ => None,
+        }
+    }
+
+    /// A named method's own type; `None` when the name is of several methods, or the method's type has no `Func` or `Action`.
+    pub(crate) fn method_delegate(&mut self, reference: &BoundMethodReference) -> Option<ASLType> {
+        let candidates = reference.candidates();
+        let [candidate] = candidates.as_slice() else { return None };
+        let method = candidate.as_method()?;
+        let parameters = method.parameters();
+        if !method.type_parameters().is_empty() || parameters.iter().any(|p| p.mode() != ParameterMode::Value) {
             return None;
         }
 
-        Some(self.types.aggregate(&definition, &arguments).into())
+        let owner = self.owner_of_member(candidate, reference.receiver().map(|r| r.r#type()).as_ref());
+        let arguments = parameters.iter().map(|p| self.substituted(&p.r#type(), owner.as_ref())).collect();
+        let returned = self.substituted(&method.return_type(), owner.as_ref());
+        self.delegate_of(arguments, returned)
+    }
+
+    /// Whether a variable of this name and type is shared with an anonymous function ([`SharedVariables`]).
+    pub(crate) fn is_shared(&self, name: &str, r#type: &ASLType, is_const: bool) -> bool {
+        !is_const && self.shared.written.contains(name)
+            || self.shared.changed.contains(name)
+                && (r#type.as_type_parameter().is_some()
+                    || r#type.as_aggregate().is_some_and(|a| a.definition().aggregate_kind() == AggregateKind::Struct))
     }
 
     /// The box a shared variable of this type lives in, its field, and the `new` that makes
@@ -656,9 +660,7 @@ impl Binder {
 
             let r#type: ASLType;
             let natural_of = match &initializer {
-                Some(BoundExpression::AnonymousMethod(anonymous)) if declared.is_none() && anonymous.r#type().kind() == TypeKind::Any => {
-                    self.natural_delegate(anonymous)
-                }
+                Some(value) if declared.is_none() => self.function_type(value),
                 _ => None,
             };
             if let Some(declared) = &declared {
@@ -667,7 +669,7 @@ impl Binder {
                     initializer = Some(self.convert(value, &r#type, declarator.name_span));
                 }
             } else if let Some(natural) = natural_of {
-                // `const add = (int a, int b) { return a + b; };` is a Func<int, int, int>
+                // `const add = (a: int, b: int) => a + b;` is a Func<int, int, int>, and so is `const add = Numbers.add;`
                 r#type = natural.clone();
                 let value = initializer.take().unwrap();
                 initializer = Some(self.convert(value, &natural, declarator.name_span));
@@ -676,10 +678,10 @@ impl Binder {
                 r#type = self.infer_auto(initializer.clone(), declarator.name_span);
             }
 
-            if !syntax.is_const && self.shared.contains(&declarator.name) {
+            if self.is_shared(&declarator.name, &r#type, syntax.is_const) {
                 if let Some((r#box, value, creation)) = self.share(&r#type, initializer.clone(), declarator.name_span) {
                     // Shared with an anonymous function: kept in a Captured<T> both of them hold
-                    let held = self.declare_local(&declarator.name, r#box, declarator.name_span, false, false);
+                    let held = self.declare_local(&declarator.name, r#box, declarator.name_span, syntax.is_const, false);
                     held.set_shared_value(Some(value));
                     held.set_shared_type(Some(r#type.clone()));
                     held.set_is_assigned(true);
@@ -773,6 +775,17 @@ impl Binder {
             self.report(DiagId::CannotConvert, span, "a declaration with no type cannot tell this function's type").push(note(
                 "write it: 'const twice: Func<int, int> = x => x * 2;', or type the parameters: '(x: int) => x * 2'",
             ));
+            return self.types.error();
+        }
+
+        // A method of several overloads, or one whose type has to be written
+        if let BoundExpression::MethodReference(reference) = &initializer {
+            self.report(
+                DiagId::CannotConvert,
+                span,
+                format!("a declaration with no type cannot tell which function '{}' is", reference.name()),
+            )
+            .push(note("write its type: 'const twice: (x: int) => int = Numbers.twice;'"));
             return self.types.error();
         }
 

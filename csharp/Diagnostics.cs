@@ -404,6 +404,9 @@ public enum DiagId
     /// <summary>An attribute's arguments its constructors and fields do not take, or one that is no constant.</summary>
     BadAttributeArgument,
 
+    /// <summary>A struct whose fields hold the struct itself by value, directly or through other structs.</summary>
+    StructInItself,
+
     /// <summary>A use of what is marked <c>@Obsolete</c>.</summary>
     ObsoleteUse,
 
@@ -574,6 +577,7 @@ public static class DiagTable
             (DiagId.NotAStatement, DiagCategory.Type, 451, "not-a-statement", Severity.Error),
             (DiagId.NothingToOverride, DiagCategory.Type, 452, "nothing-to-override", Severity.Error),
             (DiagId.BadAttributeArgument, DiagCategory.Type, 453, "bad-attribute-argument", Severity.Error),
+            (DiagId.StructInItself, DiagCategory.Type, 454, "struct-in-itself", Severity.Error),
             (DiagId.TypeArgumentCount, DiagCategory.Generic, 501, "type-argument-count", Severity.Error),
             (DiagId.NotAllPathsReturn, DiagCategory.Flow, 601, "not-all-paths-return", Severity.Error),
             (DiagId.OutNotAssigned, DiagCategory.Flow, 602, "out-not-assigned", Severity.Error),

@@ -17,6 +17,7 @@ use asl::bytecode::bytecode_instruction::{BlockRef, BytecodeFunction, BytecodeIn
 use asl::bytecode::bytecode_type::{BytecodeType, BytecodeTypeKind};
 use asl::bytecode::op::Op;
 use asl::forge::forge_arrays::ForgeArrays;
+use asl::forge::forge_cells::ForgeCells;
 use asl::forge::forge_compiler::ForgeCompiler;
 use asl::forge::forge_event_loop::ForgeEventLoop;
 use asl::forge::forge_function::ForgeFunction;
@@ -25,15 +26,16 @@ use asl::forge::forge_instruction::ForgeInstruction;
 use asl::forge::forge_limits::ForgeLimits;
 use asl::forge::forge_listing::ForgeListing;
 use asl::forge::forge_module::ForgeModule;
-use asl::forge::forge_properties::ForgeProperties;
-use asl::forge::forge_registers::ForgeRegisters;
+use asl::forge::forge_registers::{ForgeRegisterWords, ForgeRegisters};
 use asl::forge::forge_roots::ForgeRoots;
 use asl::forge::forge_runtime::{ForgeCallee, ForgeContext, ForgeStack};
 use asl::forge::forge_stats::ForgeStats;
 use asl::forge::forge_strings::ForgeStrings;
 use asl::forge::forge_structs::ForgeStructs;
+use asl::forge::forge_types::ForgeTypes;
 use asl::forge::sweeper::Sweeper;
 use asl::image::ASLX;
+use asl::runtime::runtime_layout::RuntimeLayout;
 use asl::runtime::foreign::HostObject;
 use asl::scripting::asl_exception::{ASLException, ASLLimit, ASLLimitException};
 use asl::scripting::asl_options::ASLOptions;
@@ -1584,9 +1586,9 @@ fn cross_block_values_and_addresses_keep_dedicated_words() {
         let local = made(&mut function, &first, Op::Add, BytecodeType::Int, &[]);
         let other = made(&mut function, &first, Op::Add, BytecodeType::Int, &[local]);
         let after = made(&mut function, &next, Op::Add, BytecodeType::Int, &[across]);
+        let real = made(&mut function, &next, Op::Load, BytecodeType::of_kind(BytecodeTypeKind::F32), &[]);
         let function = FunctionRef::new(function);
-        let mut count = 0;
-        let words = ForgeRegisters::allocate(&function, &types, &mut count);
+        let ForgeRegisterWords { words, count, floats_at, floats } = ForgeRegisters::allocate(&function, &types);
 
         assert_ne!(words[local as usize], words[other as usize]); // simultaneous input and result
         assert_eq!(words[local as usize], words[after as usize]); // dead at the block boundary
@@ -1594,7 +1596,8 @@ fn cross_block_values_and_addresses_keep_dedicated_words() {
             assert_eq!(words.iter().filter(|&&word| word == words[pinned as usize]).count(), 1, "{pinned}");
         }
 
-        assert_eq!(count, 5);
+        assert_eq!((words[real as usize], 1), (floats_at, floats)); // a float shares no word with a whole number
+        assert_eq!(count, 6);
     });
 }
 
@@ -1783,55 +1786,108 @@ fn an_interior_root_keeps_its_array_and_nested_references_across_collections() {
         let r#type = compilation.find_type("Branch", -1).expect("Branch");
         let info = ForgeArrays::info(compilation.types().aggregate(&r#type, &[]).as_type().clone());
         unsafe {
-            let array = ForgeStructs::make_array(std::ptr::null_mut(), 40, info, &r#type);
-            let branch = *array.add(2 + 17) as *mut u64;
-            let leaf = *branch.add(1) as *mut u64;
-            assert_eq!(*branch.sub(1), array as u64);
-            assert_eq!(*leaf.sub(1), array as u64);
-            assert_eq!(Sweeper::kind_of(*leaf), Sweeper::KIND_OBJECT);
-            let root = ForgeRoots::hold(leaf, 0);
-            let checked = catch_unwind(AssertUnwindSafe(|| {
-                *leaf.add(1) = 42;
-                *leaf.add(2) = ForgeStrings::make(std::ptr::null_mut(), "held by an interior reference") as u64;
-                ForgeProperties::set(std::ptr::null_mut(), leaf, "extra", ForgeStrings::make(std::ptr::null_mut(), "also held"));
-                for _ in 0..4 {
-                    Sweeper::collect(std::ptr::null_mut());
-                    assert_eq!(*leaf.add(1), 42);
-                    assert_eq!(text_of(*leaf.add(2) as *mut u64), "held by an interior reference");
-                    let mut extra = 0u64;
-                    assert!(ForgeProperties::get(leaf, "extra", &mut extra));
-                    assert_eq!(text_of(extra as *mut u64), "also held");
-                    assert_eq!(*array.add(1), 40);
+            for length in [40, 4000] {
+                let array = ForgeStructs::make_array(std::ptr::null_mut(), length, info, ForgeTypes::id(&r#type));
+
+                // One element after another, its four values and nothing else: a struct's pointer is to the word before them
+                let branch = ForgeArrays::place(array, 17);
+                assert_eq!(branch, array.add(1 + 17 * 4));
+                let right = branch.add(2);
+                let root = ForgeRoots::hold(right, 0);
+                let checked = catch_unwind(AssertUnwindSafe(|| {
+                    *right.add(1) = 42;
+                    *right.add(2) = ForgeStrings::make(std::ptr::null_mut(), "held by an interior reference") as u64;
+                    for _ in 0..4 {
+                        Sweeper::collect(std::ptr::null_mut());
+                        assert_eq!(*right.add(1), 42);
+                        assert_eq!(text_of(*right.add(2) as *mut u64), "held by an interior reference");
+                        assert_eq!(*array.add(1), length as u64);
+                    }
+                }));
+                ForgeRoots::release(root);
+                Sweeper::collect(std::ptr::null_mut());
+                Sweeper::collect(std::ptr::null_mut());
+                if let Err(payload) = checked {
+                    std::panic::resume_unwind(payload);
                 }
-            }));
-            ForgeRoots::release(root);
-            Sweeper::collect(std::ptr::null_mut());
-            Sweeper::collect(std::ptr::null_mut());
-            if let Err(payload) = checked {
-                std::panic::resume_unwind(payload);
             }
         }
     });
 }
 
 #[test]
-fn a_class_and_its_nested_structs_share_one_allocation() {
-    fact("StructStorageTests.AClassAndItsNestedStructsShareOneAllocation", || {
-        let script = forged(TYPES, named("nested.asl"));
+fn a_class_holds_the_values_of_its_structs_in_its_own_words() {
+    fact("StructStorageTests.AClassHoldsTheValuesOfItsStructsInItsOwnWords", || {
+        let script = forged(&format!("{TYPES}class After extends Holder {{ public last: int; }}"), named("nested.asl"));
         let _gate = ForgeGate::enter();
-        let r#type = script.compilation().find_type("Holder", -1).expect("Holder");
+        let r#type = script.compilation().find_type("After", -1).expect("After");
         let before = ForgeStats::allocations();
         unsafe {
-            let holder = ForgeStructs::make(std::ptr::null_mut(), &r#type);
+            let after = ForgeStructs::make(std::ptr::null_mut(), &r#type);
             assert_eq!(ForgeStats::allocations() - before, 1);
-            let branch = *holder.add(1) as *mut u64;
-            let left = *branch.add(1) as *mut u64;
-            let right = *branch.add(2) as *mut u64;
-            assert_eq!(*branch.sub(1), holder as u64);
-            assert_eq!(*left.sub(1), holder as u64);
-            assert_eq!(*right.sub(1), holder as u64);
-            assert!(holder < branch && branch < left && left < right);
+
+            // The header, the two leaves of two values each, and the field of the class that derives from it
+            let info = &*ForgeTypes::infos().add(ForgeTypes::id(&r#type) as usize);
+            assert_eq!(info.bytes, 5 * 8);
+            assert_eq!(std::slice::from_raw_parts(info.reference_words, info.reference_count as usize), [2, 4]);
+            assert_eq!((*info.plan).nested_count, 0);
+            for word in 1..=5 {
+                assert_eq!(*after.add(word), 0);
+            }
         }
+    });
+}
+
+// As C# lays them out: in order, each where a multiple of its own size is, and the whole a multiple of the largest
+#[test]
+fn a_structs_values_take_what_their_types_do() {
+    let cases: Vec<(&str, i32, &[i32])> = vec![
+        ("Vec", 12, &[0, 4, 8]),
+        ("Flags", 3, &[0, 1, 2]),
+        ("Mixed", 32, &[0, 4, 8, 16, 24]),
+        ("Outer", 20, &[0, 1, 4, 16]),
+        ("Owner", 32, &[0, 8, 24]),
+    ];
+    theory("StructStorageTests.AStructsValuesTakeWhatTheirTypesDo", cases, move |&(name, bytes, offsets)| {
+        let script = forged(
+            r#"struct Vec { x: float; y: float; z: float; }
+struct Flags { a: bool; b: byte; c: bool; }
+struct Mixed { on: bool; count: int; wide: double; text: string; last: byte; }
+struct Outer { on: bool; flags: Flags; at: Vec; mark: char; }
+class Owner { on: bool; at: Vec; count: int; }"#,
+            named("layout.asl"),
+        );
+        let _gate = ForgeGate::enter();
+        let layout = RuntimeLayout::of(&script.compilation().find_type(name, -1).expect(name));
+        assert_eq!(layout.bytes(), bytes, "{name}");
+        let places: Vec<i32> = layout.places().iter().map(|&place| ForgeCells::offset_of(place) - 8).collect();
+        assert_eq!(places, offsets, "{name}");
+    });
+}
+
+// Of a generic type a field's struct may be one kind or another: those stay objects of their own inside their owner
+#[test]
+fn a_generic_struct_stays_an_object_in_its_owner() {
+    fact("StructStorageTests.AGenericStructStaysAnObjectInItsOwner", || {
+        let script = forged(
+            r#"struct Leaf { public number: int; public text: string; }
+struct Pair<T> { public first: T; public second: T; }
+class Holder { public pair: Pair<Leaf>; public own: Leaf; }
+function work(): string
+{
+    const holder = new Holder();
+    holder.pair.second.number = 3;
+    holder.own = holder.pair.second;
+    holder.own.text = "own";
+    const cells = new Pair<Leaf>[3];
+    cells[1] = holder.pair;
+    cells[1].second.number++;
+    return $"{holder.pair.second.number}|{cells[1].second.number}|{cells[2].second.number}|{holder.own.number}{holder.own.text}";
+}"#,
+            named("generic.asl"),
+        );
+        let _forced = Forced::at(512);
+        assert_eq!(call(&script, "work", &[]), "3|4|0|3own");
     });
 }
 

@@ -233,6 +233,7 @@ public class SyntaxTests
         [DiagId.DuplicateLocal] = "function f(): int { const a = 1; const a = 2; return a; }",
         [DiagId.CyclicBase] = "class A extends B { } class B extends A { }",
         [DiagId.ExtendsFinal] = "final class A { } class B extends A { }",
+        [DiagId.StructInItself] = "struct A { public b: B; } struct B { public a: A; }",
         [DiagId.StructHasBase] = "class A { } struct S extends A { }",
         [DiagId.AbstractInConcrete] = "class A { public abstract function f(): int; }",
         [DiagId.NotImplemented] = "interface I { function f(): int; } class A implements I { }",

@@ -1,6 +1,6 @@
 # Introduction
 
-ASL, the **Advanced Scripting Language**, is a statically typed language for scripting applications.
+ASL 1.0, the **Advanced Scripting Language**, is a statically typed language for scripting applications.
 The C# and Rust compilers produce bytecode for **Forge**, a virtual machine with its own garbage collector.
 
 Run a script from the command line or embed ASL in a host. The host can expose native functions and

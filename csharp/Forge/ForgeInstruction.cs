@@ -43,5 +43,18 @@ public unsafe struct ForgeInstruction
     public int D;
 
     /// <summary>A switch's table (native memory, freed with the function), or null.</summary>
-    public long* Table;
+    public long* Table
+    {
+        readonly get => (long*)_table;
+        set => _table = (ulong)value;
+    }
+
+    /// <summary>In the place of <see cref="Table"/>, a real the instruction carries: its bits (all 64, where a pointer is 32).</summary>
+    public ulong Real
+    {
+        readonly get => _table;
+        set => _table = value;
+    }
+
+    private ulong _table;
 }

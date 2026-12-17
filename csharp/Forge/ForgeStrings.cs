@@ -14,7 +14,8 @@ using System.Text;
 /// a word with its length in UTF-16 units, then the units. UTF-16 rather than code points because the
 /// interpreter's strings are host strings: <c>Length</c> and indexing count code points, while
 /// <c>Substring</c>, <c>IndexOf</c> and the rest count units, and keeping the same units keeps every one
-/// of those answers the same — and lets the host's span routines run straight over this memory.
+/// of those answers the same — and lets the host's span routines run straight over this memory. The length is the
+/// low half of its word; the high half keeps the text's hash once something asked for it.
 /// </para>
 /// <para>
 /// A null string reads as empty where the interpreter reads it so (joining, comparing to text), and is a
@@ -75,7 +76,7 @@ internal static unsafe class ForgeStrings
     /// <summary>Its units; empty for null.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ReadOnlySpan<char> Span(ulong* text)
-        => text == null ? default : new ReadOnlySpan<char>(text + 2, (int)text[1]);
+        => text == null ? default : new ReadOnlySpan<char>(text + 2, (int)(uint)text[1]);
 
     /// <summary>How many code points it holds.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -159,13 +160,35 @@ internal static unsafe class ForgeStrings
     {
         // FNV-1a over the UTF-16 units: the same text hashes the same in every process (the runtime's
         // own string hash is randomized per process, so a hash kept anywhere would not survive a restart)
-        uint hash = 2166136261;
+        // Worked out once for a string: kept above its length (0 for not yet)
+        uint hash = (uint)(text[1] >> 32);
+        if (hash != 0) return unchecked((int)hash);
+        hash = 2166136261;
         foreach (char unit in Span(text))
         {
             hash = (hash ^ unit) * 16777619;
         }
 
+        text[1] |= (ulong)hash << 32;
         return unchecked((int)hash);
+    }
+
+    /// <summary>Whether two strings (neither null) hold the same text.</summary>
+    public static bool Same(ulong* left, ulong* right)
+    {
+        if (left == right) return true;
+        ulong a = left[1];
+        ulong b = right[1];
+        if ((uint)a != (uint)b || (a >> 32 != b >> 32 && a >> 32 != 0 && b >> 32 != 0)) return false;
+
+        // A word at a time (a name is two or three), the last one's units only
+        int units = (int)a;
+        if (units > 64) return Span(left).SequenceEqual(Span(right));
+        ulong* end = left + 2 + (units >> 2);
+        for (left += 2, right += 2; left < end; left++, right++)
+            if (*left != *right) return false;
+        int rest = units & 3;
+        return rest == 0 || (*left ^ *right) << (64 - rest * 16) == 0;
     }
 }
 

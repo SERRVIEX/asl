@@ -10,10 +10,10 @@ use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use crate::semantics::owned::Owned;
-use crate::semantics::symbol::{AggregateKind, Symbol, TypeParameterSymbol, TypeSymbol};
+use crate::semantics::symbol::{AggregateKind, Symbol, TypeParameterSymbol, TypeSymbol, TypeSymbolData};
 
 /// What kind of type something is.
 ///
@@ -111,6 +111,8 @@ pub enum ASLTypeData {
         definition: TypeSymbol,
         /// The type arguments applied, or empty when there are none.
         type_arguments: Vec<ASLType>,
+        /// The type made for these arguments ([`AggregateType::constructed`]).
+        constructed: RefCell<Option<Weak<TypeSymbolData>>>,
     },
 
     /// A generic parameter, standing for whatever it is instantiated with ([`TypeParameterType`]).
@@ -339,7 +341,7 @@ impl fmt::Display for ASLType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &*self.0 {
             ASLTypeData::Primitive { name, .. } => f.write_str(name),
-            ASLTypeData::Aggregate { definition, type_arguments } => {
+            ASLTypeData::Aggregate { definition, type_arguments, .. } => {
                 if type_arguments.is_empty() {
                     f.write_str(definition.name())
                 } else {
@@ -456,6 +458,21 @@ impl AggregateType {
         }
     }
 
+    /// The type made from the definition for these arguments, once it is: what an object of it is laid out as.
+    pub(crate) fn constructed(&self) -> Option<TypeSymbol> {
+        match &*self.0 .0 {
+            ASLTypeData::Aggregate { constructed, .. } => constructed.borrow().as_ref().and_then(Weak::upgrade).map(TypeSymbol),
+            _ => None,
+        }
+    }
+
+    /// Says which type was made for these arguments.
+    pub(crate) fn set_constructed(&self, made: &TypeSymbol) {
+        if let ASLTypeData::Aggregate { constructed, .. } = &*self.0 .0 {
+            *constructed.borrow_mut() = Some(Rc::downgrade(&made.0));
+        }
+    }
+
     /// True when type arguments were applied.
     pub fn is_generic_instance(&self) -> bool {
         !self.type_arguments().is_empty()
@@ -466,7 +483,7 @@ impl AggregateType {
     /// * `definition` - The symbol it was declared as.
     /// * `type_arguments` - What its type parameters were given, or empty.
     pub fn new(definition: TypeSymbol, type_arguments: Vec<ASLType>) -> AggregateType {
-        AggregateType(ASLType::from_data(ASLTypeData::Aggregate { definition, type_arguments }))
+        AggregateType(ASLType::from_data(ASLTypeData::Aggregate { definition, type_arguments, constructed: Default::default() }))
     }
 }
 
@@ -772,14 +789,6 @@ impl TypeSystem {
     /// The type of the null literal.
     pub fn null(&self) -> ASLType {
         self.primitive_of(TypeKind::Null)
-    }
-
-    /// How many constructed types are interned.
-    pub fn interned_count(&self) -> i32 {
-        (self.aggregates.borrow().len()
-            + self.parameters.borrow().len()
-            + self.arrays.borrow().len()
-            + self.nullables.borrow().len()) as i32
     }
 
     /// Creates a type system with its primitives ready.
@@ -1121,7 +1130,7 @@ impl TypeSystem {
                 }
             }
 
-            ASLTypeData::Aggregate { definition, type_arguments } if !type_arguments.is_empty() => {
+            ASLTypeData::Aggregate { definition, type_arguments, .. } if !type_arguments.is_empty() => {
                 let mut changed = false;
                 let substituted: Vec<ASLType> = type_arguments
                     .iter()
@@ -1189,7 +1198,7 @@ impl TypeSystem {
                 }
             }
 
-            ASLTypeData::Aggregate { definition, type_arguments } if !type_arguments.is_empty() => {
+            ASLTypeData::Aggregate { definition, type_arguments, .. } if !type_arguments.is_empty() => {
                 let mut changed = false;
                 let substituted: Vec<ASLType> = type_arguments
                     .iter()

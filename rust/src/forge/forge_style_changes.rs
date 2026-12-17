@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::bytecode::bytecode_type::{BytecodeType, BytecodeTypeKind};
+use crate::forge::forge_cells::ForgeCells;
 use crate::forge::forge_dynamic::ForgeDynamic;
 use crate::forge::forge_instruction::ForgeInstruction;
 use crate::forge::forge_json_objects::ForgeJSONObjects;
@@ -22,7 +23,7 @@ use crate::semantics::r#type::ASLType;
 /// A field of an object type, as a style's entry is read from it.
 struct Entry {
     name: Vec<u16>,
-    index: usize,
+    place: i32,
     kind: BytecodeTypeKind,
     r#type: ASLType,
 }
@@ -60,6 +61,7 @@ impl ForgeStyleChanges {
 
     // Changes: A the entries that changed from the style B to the style C, each its name then its value as the host reads
     // it ("" taken away), in a string[]; null when a style holds something that is no plain object
+    #[inline(never)]
     pub unsafe fn changes(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let was = *f.offset((*ip).b as isize) as *mut u64;
         let now = *f.offset((*ip).c as isize) as *mut u64;
@@ -167,7 +169,7 @@ impl ForgeStyleChanges {
             }
             let held = ForgeDynamic::resolved(&field.r#type(), &r#type);
             let kind = if layout.references()[index] { BytecodeTypeKind::Ptr } else { BytecodeType::of(Some(&held)).kind };
-            entries.push(Entry { name: field.name().encode_utf16().collect(), index, kind, r#type: held });
+            entries.push(Entry { name: field.name().encode_utf16().collect(), place: layout.places()[index], kind, r#type: held });
         }
         Shape::Entries(entries)
     }
@@ -187,7 +189,7 @@ impl ForgeStyleChanges {
         *next += 1;
         let Shape::Entries(entries) = &**shape else { return };
         for entry in entries {
-            let word = *style.add(1 + entry.index);
+            let word = ForgeCells::read(style, entry.place);
             if entry.kind != BytecodeTypeKind::Ptr || word != 0 {
                 into.put(&entry.name, Held { word, field: Some(entry) });
             }

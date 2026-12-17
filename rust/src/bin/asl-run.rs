@@ -10,6 +10,8 @@
 //   asl-run <example> --list   the Forge instructions each of its functions was lowered to
 //   asl-run --cover            every function of every example lowered (none run): what cannot be
 //   asl-run <example> -d       its bytecode
+//   --aot <file>               the functions of the programs it ran, written as Rust; then
+//                              ASL_AOT=<file> cargo run --release --features aot --target-dir target/aot -- ... runs them compiled
 //   --collect-often            collects every 64 KB allocated: what a missed reference breaks, sooner
 //
 // One process for all of them; each program gets its own compilation, the standard library included.
@@ -23,7 +25,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use asl::aot::ForgeAOT;
 use asl::bytecode::bytecode_printer::BytecodePrinter;
+use asl::forge::forge_compiled::ForgeCompiled;
 use asl::forge::forge_listing::ForgeListing;
 use asl::forge::forge_stats::ForgeStats;
 use asl::forge::sweeper::Sweeper;
@@ -37,7 +41,13 @@ use asl::scripting::asl_script_create::ASLScriptError;
 use asl::scripting::react_app::ReactApp;
 use asl::source::SourceFile;
 
+#[cfg(feature = "aot")]
+include!(env!("ASL_AOT"));
+
 fn main() {
+    #[cfg(feature = "aot")]
+    compiled::register();
+
     // A script call nests on the host's stack, and the compiler as deep as the program nests: a thread with room
     let code = std::thread::Builder::new().stack_size(256 << 20).spawn(run).expect("a thread").join().unwrap_or(1);
     std::process::exit(code);
@@ -72,6 +82,7 @@ fn run() -> i32 {
     let mut repeats = 1usize;
     let (mut bench, mut dump, mut plain, mut list, mut cover, mut check, mut fix) = (false, false, false, false, false, false, false);
     let mut with: Vec<String> = Vec::new();
+    let mut aot: Option<(ForgeAOT, String)> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -87,6 +98,10 @@ fn run() -> i32 {
             "--with" => {
                 i += 1;
                 with.extend(args.get(i).cloned());
+            }
+            "--aot" => {
+                i += 1;
+                aot = args.get(i).map(|file| (ForgeAOT::new(), file.clone()));
             }
             "--list" => list = true,
             "--cover" => cover = true,
@@ -209,6 +224,10 @@ fn run() -> i32 {
             }
         };
 
+        if let Some((gathering, _)) = &aot {
+            gathering.add(&*script);
+        }
+
         let outcome = (|| {
             if check {
                 // It compiles: what it warns of (the language's lint among them), then ok
@@ -301,6 +320,19 @@ fn run() -> i32 {
         })();
         script.dispose();
         failed += outcome;
+    }
+
+    if let Some((gathering, file)) = &aot {
+        let code = gathering.write("compiled");
+        if let Err(why) = std::fs::write(file, &code.text) {
+            eprintln!("{file}: {why}");
+            failed += 1;
+        }
+        println!("{} functions written to {file}", code.functions);
+    }
+
+    if ForgeCompiled::registered() > 0 && !plain {
+        println!("{} functions ran compiled, {} interpreted", ForgeCompiled::attached(), ForgeCompiled::interpreted());
     }
 
     if !plain && !check {

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::forge::forge_arrays::ForgeArrays;
 use crate::forge::forge_runtime::{bridge, ForgeGlobal};
-use crate::forge::forge_struct_storage::ForgeStructStorage;
+use crate::forge::forge_struct_storage::{ForgeStructPlan, ForgeStructStorage};
 use crate::scripting::standard_library::StandardLibrary;
 use crate::semantics::compilation::Compilation;
 use crate::semantics::owned::Owned;
@@ -19,8 +19,22 @@ pub struct ForgeTypeInfo {
     pub reference_count: i32,
     pub reference_words: *mut i32,
 
-    /// How many fields its objects have (a struct copy copies that many words).
-    pub fields: i32,
+    /// How many bytes its objects' fields take, those of the plain structs among them.
+    pub bytes: i32,
+
+    /// How many words its objects take, and the structs behind their fields.
+    pub plan: *mut ForgeStructPlan,
+}
+
+impl ForgeTypeInfo {
+    const NONE: ForgeTypeInfo =
+        ForgeTypeInfo { reference_count: 0, reference_words: std::ptr::null_mut(), bytes: 0, plan: std::ptr::null_mut() };
+
+    unsafe fn free(count: i32, words: *mut i32) {
+        if !words.is_null() {
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(words, count as usize)));
+        }
+    }
 }
 
 /// Every class Forge makes objects of, numbered once for the process: an object's header
@@ -41,7 +55,7 @@ static STATICS: ForgeGlobal<ForgeTypesStatics> = ForgeGlobal::new(|| ForgeTypesS
     ids: HashMap::new(),
     types: vec![None],
     free: Vec::new(),
-    infos: vec![ForgeTypeInfo { reference_count: 0, reference_words: std::ptr::null_mut(), fields: 0 }; 64],
+    infos: vec![ForgeTypeInfo::NONE; 64],
 });
 
 impl ForgeTypes {
@@ -109,11 +123,9 @@ impl ForgeTypes {
                 (*s).ids.remove(&key);
                 (*s).types[id as usize] = None;
                 let info = &mut (*s).infos[id as usize];
-                if !info.reference_words.is_null() {
-                    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(info.reference_words, info.reference_count as usize)));
-                }
-
-                *info = ForgeTypeInfo { reference_count: 0, reference_words: std::ptr::null_mut(), fields: 0 };
+                ForgeTypeInfo::free(info.reference_count, info.reference_words);
+                ForgeStructPlan::free(info.plan);
+                *info = ForgeTypeInfo::NONE;
                 (*s).free.push(id);
             }
         }
@@ -145,31 +157,17 @@ impl ForgeTypes {
             (*s).ids.insert(type_.clone(), id);
             if id as usize >= (*s).infos.len() {
                 let capacity = (*s).infos.len() * 2;
-                (*s).infos.resize(capacity, ForgeTypeInfo { reference_count: 0, reference_words: std::ptr::null_mut(), fields: 0 });
+                (*s).infos.resize(capacity, ForgeTypeInfo::NONE);
             }
 
-            // An object is its header then a word per field, in the layout's order; a struct field holds
-            // its own object, which the collector follows like any reference
-            let layout = bridge::layout(type_);
-            let references: Vec<bool> = layout
-                .references()
-                .iter()
-                .enumerate()
-                .map(|(i, &r)| r || layout.struct_fields()[i].is_some())
-                .collect();
-            let count = references.iter().filter(|&&r| r).count() as i32;
-            let mut words: Vec<i32> = Vec::with_capacity(count as usize);
-            for (i, &reference) in references.iter().enumerate() {
-                if reference {
-                    words.push(1 + i as i32);
-                }
-            }
-
-            let words = Box::into_raw(words.into_boxed_slice()) as *mut i32;
+            // Numbers the structs inside, which may move the table
+            let storage = ForgeStructStorage::of(type_);
+            let bytes = bridge::layout(type_).bytes();
             let info = &mut (*s).infos[id as usize];
-            info.fields = references.len() as i32;
-            info.reference_count = count;
-            info.reference_words = words;
+            info.bytes = bytes;
+            info.reference_count = storage.references.len() as i32;
+            info.reference_words = Box::into_raw(storage.references.clone().into_boxed_slice()) as *mut i32;
+            info.plan = storage.plan();
             id
         }
     }

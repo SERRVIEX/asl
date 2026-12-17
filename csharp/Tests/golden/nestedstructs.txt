@@ -1,0 +1,15 @@
+array copy 5 7 one copy
+element copy 5 8
+inner copy 0 8 3
+ref inner 15 value 999 15
+class 4 44 250 4 0.5
+shared class 9 own pair 0
+items 16
+list 3 n3 38
+map 4 77
+any 15 one
+static 6
+jagged 2
+closure 8
+foreach 17
+nodes 4 3

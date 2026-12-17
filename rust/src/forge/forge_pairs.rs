@@ -45,31 +45,31 @@ macro_rules! steps {
 }
 
 steps! {
-    Element = ForgeOps::load_element::<LongElement, Whole>;
-    IntItem = ForgeOps::load_element::<IntElement, Whole>;
-    StoreItem = ForgeOps::store_element::<LongElement>;
-    Field = ForgeOps::load_field::<Whole>;
-    StoreField = ForgeOps::store_field::<Whole>;
-    StoreCount = ForgeOps::store_field::<Int32Wide>;
-    Length = ForgeOps::array_length::<Whole>;
-    Copy = ForgeOps::copy::<Whole>;
-    CopyFlag = ForgeOps::copy::<ByteWide>;
-    AddConstant = ForgeOps::int_k::<AddI, Whole>;
-    SubtractConstant = ForgeOps::int_k::<SubI, Whole>;
-    BranchIf = ForgeOps::branch_if;
-    Less = ForgeOps::branch_int::<LtI>;
-    LessOrEqual = ForgeOps::branch_int::<LeI>;
-    Greater = ForgeOps::branch_int::<GtI>;
-    AtLeast = ForgeOps::branch_int::<GeI>;
-    LessThan = ForgeOps::branch_int_k::<LtI>;
-    Is = ForgeOps::branch_int_k::<EqI>;
-    IsNot = ForgeOps::branch_int_k::<NeI>;
-    Back = ForgeOps::jump_tick;
-    AgainBelow = ForgeOps::branch_int_tick::<LtI>;
-    AgainBelowConstant = ForgeOps::branch_int_k_tick::<LtI>;
-    AgainUpTo = ForgeOps::branch_int_tick::<LeI>;
-    Return = ForgeOps::r#return;
-    Leave = ForgeOps::return_nothing;
+    Element = ForgeOps::load_element_then::<LongElement, Whole, Any>;
+    IntItem = ForgeOps::load_element_then::<IntElement, Whole, Any>;
+    StoreItem = ForgeOps::store_element_then::<LongElement, Any>;
+    Field = ForgeOps::load_field_then::<Whole, Any>;
+    StoreField = ForgeOps::store_field_then::<Whole, Any>;
+    StoreCount = ForgeOps::store_field_then::<Int32Wide, Any>;
+    Length = ForgeOps::array_length_then::<Whole, Any>;
+    Copy = ForgeOps::copy_then::<Whole, Any>;
+    CopyFlag = ForgeOps::copy_then::<ByteWide, Any>;
+    AddConstant = ForgeOps::int_k_then::<AddI, Whole, Any>;
+    SubtractConstant = ForgeOps::int_k_then::<SubI, Whole, Any>;
+    BranchIf = ForgeOps::branch_if_body;
+    Less = ForgeOps::branch_int_body::<LtI>;
+    LessOrEqual = ForgeOps::branch_int_body::<LeI>;
+    Greater = ForgeOps::branch_int_body::<GtI>;
+    AtLeast = ForgeOps::branch_int_body::<GeI>;
+    LessThan = ForgeOps::branch_int_k_body::<LtI>;
+    Is = ForgeOps::branch_int_k_body::<EqI>;
+    IsNot = ForgeOps::branch_int_k_body::<NeI>;
+    Back = ForgeOps::jump_tick_body;
+    AgainBelow = ForgeOps::branch_int_tick_body::<LtI>;
+    AgainBelowConstant = ForgeOps::branch_int_k_tick_body::<LtI>;
+    AgainUpTo = ForgeOps::branch_int_tick_body::<LeI>;
+    Return = ForgeOps::return_body;
+    Leave = ForgeOps::return_nothing_body;
 }
 
 /// A list's item handed back, or stored in another: three in a row.

@@ -1,6 +1,6 @@
 # ASL — the language
 
-ASL (Advanced Scripting Language) is a statically typed scripting language. The compiler
+ASL 1.0 (Advanced Scripting Language) is a statically typed scripting language. The compiler
 generates bytecode for Forge, a virtual machine with its own garbage collector.
 The [C#](README.md) and [Rust](../rust/README.md) implementations share a bytecode format.
 Explore the [standard library](Library/System/) or see [Writing UI in ASL](UI.md).
@@ -244,7 +244,9 @@ Objects: `{ ...card, price: 4 }` (spread: a later field of a name wins), `{ titl
 `Object.keys(o)`, `o["name"]` (a member by its name; an array's `"0"` its first item), functions as fields
 (`{ twice: (x: int) => x * 2 }`, their parameters typed). A value of one object type goes where another is wanted when
 it has every field that one needs (`let c: Card = { title, price };`). `"" + o` writes an object or an array as JSON.
-A struct put in an `any` (or a `List<any>`) is a copy of its own, its members read through the `any` as an object's.
+A struct put in an `any` (or a `List<any>`) is a copy of its own, its members read through the `any` as an object's. Written
+through it they reach what is in the `any`, however deep (`card.pos.x = 4`), while `const p = card.pos;` is a copy again.
+An array of structs taken from an `any` is asked for as what it is (`value as Vec[]`; `value as any[]` is null).
 
 Object types are made of others: `A & B` has every field of both (one in both is needed if either
 needs it; two types nothing is both of are an error), `Omit<T, "a" | "b">` and `Pick<T, "a">` leave out or keep
@@ -318,6 +320,13 @@ a nullable value (`give ? 7 : null` as `int?`); spreading an optional field keep
 An enum of texts is the union of its texts (`"home" | "bag"`), held as a string, its members constants of
 it (`Tab.Home`), JSON writing its text; all of an enum's values are texts or none.
 A struct always has its zero constructor (`new Vec()`), even when it declares other constructors.
+Structs may hold structs, at any depth, and classes hold structs and other classes. A struct inside another is part of it:
+copying the outer one copies the inner one, and `a.box.max.y = 3` changes `a` itself. A struct cannot hold itself, directly
+or through another struct (ASL454); a class, a nullable (`next: Node?`) or an array (`children: Node[]`) can.
+A struct is its values and nothing more: in a class, in an array (`new Vec[1000]` is one block) and in another struct they
+lie one after another, as C#'s do, with no object behind them: a `float`, an `int` and a `char` take 4 bytes, a `byte` and
+a `bool` 1, the rest 8 (a `Vec` of three floats is 12 bytes). A class's own fields take 8 each. Only a generic struct (`Pair<T>`) stays an object inside
+its owner. A lambda shares a struct local either side changes; in a struct's own method it has a copy of `self`.
 `typeof(Dog)` and `new Dog("rex").getType()` print `Dog`; their `.name` and `.qualifiedName` fields remain available,
 and what kind it is as fields too, as C#'s `Type` has them: `isClass`, `isStruct`, `isEnum`, `isInterface`, `isArray`,
 `isPrimitive`, `isValueType`, `isGeneric`.
@@ -389,6 +398,8 @@ Functions as values: `type Op = (a: int, b: int) => int;`, `Func<int, int>`, `Ac
 A function type is a delegate, as in C# (`Func` and `Action` are the System library's own), and joins as C#'s
 multicast delegates: a function-typed field is an event (`public changed: Action<int> = null;`,
 `health.changed += hud.onHp;`, `health.changed -= hud.onHp;`, `self.changed?.invoke(hp);` calls each in order).
+A method named and not called is one too (`const add = list.add;`); a struct's keeps the struct as it was then. One of
+several overloads needs its type written (`const twice: (x: int) => int = Numbers.twice;`).
 `-` takes out the last added; two functions are equal (`==`) when they are the same method on the same object. A class
 may declare an in-place operator, as C# 14: `public operator +=(x: T) { ... }`.
 Function types are structural: aliases with the same parameters and return type accept each other's values, and

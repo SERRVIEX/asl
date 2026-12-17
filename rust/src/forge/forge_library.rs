@@ -171,14 +171,17 @@ impl ForgeLibrary {
         f64::from_bits(Self::word(f, word)) as f32
     }
 
+    #[inline(never)]
     pub(crate) unsafe fn no_string(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeExceptions::raise(ip, f, "System.NullReferenceException", "the string was null")
     }
 
+    #[inline(never)]
     pub(crate) unsafe fn no_array(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeExceptions::raise(ip, f, "System.NullReferenceException", "the array was null")
     }
 
+    #[inline(never)]
     pub(crate) unsafe fn no_object(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeExceptions::raise(ip, f, "System.NullReferenceException", "the object was null")
     }

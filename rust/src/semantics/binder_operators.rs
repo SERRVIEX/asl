@@ -849,7 +849,14 @@ impl Binder {
             }
         }
 
-        let message = match target {
+        // (A shared variable is the field of its box: the const is the box)
+        let boxed = match target {
+            BoundExpression::FieldAccess(access) => {
+                access.target().filter(|t| matches!(t, BoundExpression::Local(held) if held.local().shared_value().is_some()))
+            }
+            _ => None,
+        };
+        let message = match boxed.as_ref().unwrap_or(target) {
             BoundExpression::Local(local) if local.local().is_const() => format!("'{}' is a const and cannot be assigned", local.local().name()),
             _ if target.is_read_only_reference() => "this is read through an 'in' parameter or a 'ref final' local, and cannot be assigned".to_string(),
             _ if target.category() == ValueCategory::ReadOnly => "this is read-only and cannot be assigned".to_string(),

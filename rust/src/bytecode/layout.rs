@@ -55,60 +55,6 @@ pub struct TypeLayout {
     pub size: i32,
 }
 
-/// Where one static field sits.
-///
-/// * `at`: A byte offset into the data block, or a slot index into the reference block.
-/// * `width`: How many bytes it occupies.
-/// * `is_reference`: Whether it lives in the reference block.
-/// * `is_float`: Whether four bytes there are a float.
-/// * `boxed`: The struct this static holds, whose box occupies its reference slot.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-pub struct StaticPlacement {
-    /// A byte offset into the data block, or a slot index into the reference block.
-    pub at: i32,
-
-    /// How many bytes it occupies.
-    pub width: i32,
-
-    /// Whether it lives in the reference block.
-    pub is_reference: bool,
-
-    /// Whether four bytes there are a float.
-    pub is_float: bool,
-
-    /// The struct this static holds, whose box occupies its reference slot.
-    pub boxed: Option<TypeSymbol>,
-}
-
-impl StaticPlacement {
-    /// Creates a placement (`boxed` is `None` by default).
-    pub fn new(at: i32, width: i32, is_reference: bool, is_float: bool, boxed: Option<TypeSymbol>) -> StaticPlacement {
-        StaticPlacement { at, width, is_reference, is_float, boxed }
-    }
-}
-
-/// Where a type's static fields live.
-///
-/// Two blocks, split by whether the collector has to look at the thing at all: one holds machine
-/// values and is never scanned, the other holds references and is scanned whole as a flat array with
-/// no question asked per field. That split is the point — the decision "does this trace" is made once,
-/// here, instead of on every field at every collection. Asking it late is how a `static bool`
-/// comes to be followed as an address.
-#[derive(Debug, Clone, Default)]
-pub struct StaticLayout {
-    /// Where each static sits.
-    pub fields: HashMap<FieldSymbol, StaticPlacement>,
-
-    /// Reference slots that hold a boxed struct, and the struct in each.
-    pub boxes: Vec<(i32, TypeSymbol)>,
-
-    /// How many bytes the data block takes.
-    pub data_size: i32,
-
-    /// How many slots the reference block takes.
-    pub reference_count: i32,
-}
-
 thread_local! {
     static CACHE: RefCell<HashMap<TypeSymbol, Rc<TypeLayout>>> = RefCell::new(HashMap::new());
 }
@@ -178,42 +124,6 @@ impl Layout {
         (definition.aggregate_kind() == AggregateKind::Struct).then_some(definition)
     }
 
-    /// Whether a struct can live directly in an eight-byte value, with no heap object behind it:
-    /// whether its bits ARE the value.
-    ///
-    /// Two conditions, and both are what make it safe rather than merely small: it fits in eight
-    /// bytes, so the bits are the value; and it holds no references, so the collector never has to
-    /// look inside one.
-    pub fn is_scalar_struct(r#type: Option<&TypeSymbol>) -> bool {
-        let Some(r#type) = r#type.filter(|t| t.aggregate_kind() == AggregateKind::Struct) else {
-            return false;
-        };
-
-        // Walked directly rather than through the layout, because the layout asks this question when
-        // it sizes a field and the two would call each other forever.
-        let mut bytes = 0;
-        let fields: Vec<FieldSymbol> = r#type.members_ref().iter().filter_map(|m| m.as_field().cloned()).collect();
-        for field in fields {
-            if field.is_static() {
-                continue;
-            }
-
-            // A reference inside would have to be traced, and a value with no object has nothing to
-            // trace it through.
-            let field_type = field.r#type();
-            if Self::traces_as_reference(Some(&field_type)) {
-                return false;
-            }
-
-            bytes += Self::width_of(Some(&field_type));
-            if bytes > 8 {
-                return false;
-            }
-        }
-
-        bytes > 0 && bytes <= 8
-    }
-
     /// Lays out one type's instance fields.
     ///
     /// Base class first, so a base's offsets are valid through a derived instance — code compiled
@@ -255,53 +165,6 @@ impl Layout {
         layout.size = (next + alignment - 1) / alignment * alignment;
         let layout = Rc::new(layout);
         CACHE.with(|cache| cache.borrow_mut().insert(r#type.clone(), layout.clone()));
-        layout
-    }
-
-    /// Lays out one type's static fields.
-    ///
-    /// Statics are **not** inherited: they belong to the type that declared them, so this walks
-    /// one type rather than a base chain. A struct static is boxed and its box goes in the reference
-    /// block, so what it holds is traced by its own layout — the same code that traces every other
-    /// object — rather than by a rule that exists only for statics.
-    pub fn statics_of(r#type: &TypeSymbol) -> StaticLayout {
-        let mut layout = StaticLayout::default();
-        let declared: Vec<FieldSymbol> =
-            r#type.members_ref().iter().filter_map(|m| m.as_field().cloned()).filter(|f| f.is_static()).collect();
-
-        // References first, so the two blocks are filled in one pass and the widest-first packing
-        // below has only machine values left to sort.
-        for field in &declared {
-            let field_type = field.r#type();
-            let nested = Self::struct_of(Some(&field_type));
-            if nested.is_none() && !Self::traces_as_reference(Some(&field_type)) {
-                continue;
-            }
-
-            let slot = layout.reference_count;
-            layout.reference_count += 1;
-            layout.fields.insert(field.clone(), StaticPlacement::new(slot, 8, true, false, nested.clone()));
-            if let Some(nested) = nested {
-                layout.boxes.push((slot, nested));
-            }
-        }
-
-        let mut plain: Vec<FieldSymbol> = declared.iter().filter(|f| !layout.fields.contains_key(f)).cloned().collect();
-        plain.sort_by_key(|f| Reverse(Self::width_of_field(f)));
-
-        let mut next = 0;
-        for field in plain {
-            let field_type = field.r#type();
-            let width = Self::width_of(Some(&field_type));
-            let align = if width > 8 { 8 } else { width.max(1) };
-            next = (next + align - 1) / align * align;
-
-            let is_float = field_type.kind() == TypeKind::Float;
-            layout.fields.insert(field, StaticPlacement::new(next, width.min(8), false, is_float, None));
-            next += width;
-        }
-
-        layout.data_size = next;
         layout
     }
 

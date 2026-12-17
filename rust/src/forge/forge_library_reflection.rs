@@ -4,6 +4,8 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use crate::runtime::runtime_layout::RuntimeLayout;
+use crate::forge::forge_types::ForgeTypes;
 use crate::bytecode::bytecode_type::{BytecodeType, BytecodeTypeKind};
 use crate::forge::forge_arrays::ForgeArrays;
 use crate::forge::forge_calls::ForgeCalls;
@@ -59,6 +61,7 @@ impl ForgeLibrary {
     }
 
     // memberNames(type, kind): B the type, C the kind
+    #[inline(never)]
     unsafe fn types_member_names(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let kind = Self::word(f, (*ip).c) as i32;
         let mut names: Vec<String> = Vec::new();
@@ -76,6 +79,7 @@ impl ForgeLibrary {
     }
 
     // memberType(type, kind, name): B the type, C the kind, D the name
+    #[inline(never)]
     unsafe fn types_member_type(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let held = match Self::member(f, (*ip).b, Self::word(f, (*ip).c) as i32, (*ip).d) {
             Some(Symbol::Field(field)) => Some(field.r#type()),
@@ -88,6 +92,7 @@ impl ForgeLibrary {
     }
 
     // memberFlags(type, kind, name): B the type, C the kind, D the name
+    #[inline(never)]
     unsafe fn types_member_flags(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let kind = Self::word(f, (*ip).c) as i32;
         let name = ForgeStrings::text(Self::r#ref(f, (*ip).d));
@@ -110,6 +115,7 @@ impl ForgeLibrary {
     }
 
     // parameterNames(type, method): B the type, C the method's name
+    #[inline(never)]
     unsafe fn types_parameter_names(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let names: Vec<Vec<u16>> = match Self::member(f, (*ip).b, METHOD_KIND, (*ip).c) {
             Some(Symbol::Method(method)) => method.parameters().iter().map(|p| p.name().encode_utf16().collect()).collect(),
@@ -119,6 +125,7 @@ impl ForgeLibrary {
     }
 
     // parameterTypes(type, method): B the type, C the method's name
+    #[inline(never)]
     unsafe fn types_parameter_types(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let types: Vec<ASLType> = match Self::member(f, (*ip).b, METHOD_KIND, (*ip).c) {
             Some(Symbol::Method(method)) => method.parameters().iter().map(|p| p.r#type()).collect(),
@@ -130,6 +137,7 @@ impl ForgeLibrary {
 
     // attributesMade(type, member): B the type, C the member's name ("" for the type's own); what the declaration's
     // `$attributes` function makes, null when it has none
+    #[inline(never)]
     unsafe fn types_attributes_made(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let r#type = Self::reflected(f, (*ip).b);
         let member = ForgeStrings::text(Self::r#ref(f, (*ip).c));
@@ -164,6 +172,7 @@ impl ForgeLibrary {
     }
 
     // invoke(target, name, arguments): B the object, C the method's name, D its arguments (an any[])
+    #[inline(never)]
     unsafe fn types_invoke(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let name = ForgeStrings::text(Self::r#ref(f, (*ip).c));
         ForgeDynamicCalls::call_named(ip, f, Self::r#ref(f, (*ip).b), Self::r#ref(f, (*ip).d), &name)
@@ -171,6 +180,7 @@ impl ForgeLibrary {
 
     // invokeStatic(type, name, arguments): B the type, C the static method's name, D its arguments (an any[]); the
     // method of that name taking as many, each argument read as its parameter's type
+    #[inline(never)]
     unsafe fn types_invoke_static(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let r#type = Self::reflected(f, (*ip).b);
         let name = ForgeStrings::text(Self::r#ref(f, (*ip).c));
@@ -215,12 +225,14 @@ impl ForgeLibrary {
     }
 
     // classesMade(): the classes whose `$create` the module has
+    #[inline(never)]
     unsafe fn types_classes_made(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let names: Vec<String> = Self::caller_module(f).map(|m| m.creatable().iter().map(|t| t.qualified_name()).collect()).unwrap_or_default();
         Self::answer(ip, f, Self::new_handles(f, &names) as u64)
     }
 
     // created(type, arguments): B the class, C its constructor's arguments (an any[]); what its `$create` makes
+    #[inline(never)]
     unsafe fn types_created(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let r#type = Self::reflected(f, (*ip).b);
         let arguments = Self::r#ref(f, (*ip).c);
@@ -262,6 +274,7 @@ impl ForgeLibrary {
     }
 
     // baseTypeOf(type): B the type; null for none
+    #[inline(never)]
     unsafe fn types_base_type_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let parent = Self::reflected(f, (*ip).b).and_then(|t| t.base_type());
         let answer = match parent {
@@ -272,6 +285,7 @@ impl ForgeLibrary {
     }
 
     // interfacesOf(type): B the type; its own and its bases', each once
+    #[inline(never)]
     unsafe fn types_interfaces_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut names: Vec<String> = Vec::new();
         let mut at = Self::reflected(f, (*ip).b);
@@ -290,6 +304,7 @@ impl ForgeLibrary {
     }
 
     // staticValue(type, name): B the type, C the static field's or property's name; its value as an any
+    #[inline(never)]
     unsafe fn types_static_value(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let r#type = Self::reflected(f, (*ip).b);
         let name = ForgeStrings::text(Self::r#ref(f, (*ip).c));
@@ -297,7 +312,13 @@ impl ForgeLibrary {
             Some(Symbol::Field(field)) => {
                 let mut shape = FieldShape::default();
                 let word = Self::caller_module(f).map(|m| m.static_word(&field, &mut shape)).unwrap_or(std::ptr::null_mut());
-                let answer = if word.is_null() { 0 } else { Self::boxed(f, Self::read(word, &shape), &field.r#type()) };
+                let answer = if word.is_null() {
+                    0
+                } else if RuntimeLayout::plain_struct(Some(&field.r#type())).is_some() {
+                    Self::boxed(f, word.sub(1) as u64, &field.r#type())
+                } else {
+                    Self::boxed(f, Self::read(word, &shape), &field.r#type())
+                };
                 Self::answer(ip, f, answer)
             }
             Some(Symbol::Method(getter)) => {
@@ -315,6 +336,7 @@ impl ForgeLibrary {
     }
 
     // setStaticValue(type, name, value): B the type, C the static field's or property's name, D the value (an any)
+    #[inline(never)]
     unsafe fn types_set_static_value(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let r#type = Self::reflected(f, (*ip).b);
         let name = ForgeStrings::text(Self::r#ref(f, (*ip).c));
@@ -421,7 +443,10 @@ impl ForgeLibrary {
         match kind {
             BytecodeTypeKind::Ptr => word,
             BytecodeTypeKind::Struct if word == 0 => 0,
-            BytecodeTypeKind::Struct => ForgeStructs::copied(f, word as *mut u64) as u64,
+            BytecodeTypeKind::Struct => match RuntimeLayout::plain_struct(Some(r#type)) {
+                Some(plain) => ForgeStructs::boxed(f, word as *mut u64, ForgeTypes::id(&plain)) as u64,
+                None => ForgeStructs::copied(f, word as *mut u64) as u64,
+            },
             _ => ForgeJSONObjects::r#box(f, word, kind),
         }
     }

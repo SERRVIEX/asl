@@ -8,7 +8,8 @@
 //! ```
 //!
 //! Everything between — the standard library, parsing, binding, the bytecode, lowering it for Forge —
-//! is done here. Forge is the engine scripts run on. (Forge AOT, the C# `ASL_AOT` build, is not implemented here.)
+//! is done here. Forge is the engine scripts run on. What a program ships it may have compiled ahead of time
+//! ([`ForgeAOT`](crate::aot::ForgeAOT)).
 //!
 //! The library is compiled once a thread ([`StandardLibrary::compiled`]): the C# `lock (library)` around
 //! a compile over it is the thread being the library's only user.

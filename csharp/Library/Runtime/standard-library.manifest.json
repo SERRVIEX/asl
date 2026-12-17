@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "inputSha256": "c6bad9b83f99a0b08d9b6cb11cc0e921cee0f9f9c911b88601d58df752f2d395",
-  "artifactSha256": "2c6003c6c4eff7ad8a344d53441ca33e8e37d79a5c85a396a5903f2ae1071264",
+  "inputSha256": "b6499461d0f2d0f897d2d305564d64e4361fea5047eb259d62def008b6854cdb",
+  "artifactSha256": "6550cfa4d5958e6e460b2316ffe550fee3f80f119531f17bf8c7cb20b4f1d9e7",
   "librarySha256": "316de7863cbf035105ac39d21907a7a44a42d6faa4cd4020e078d5d566b1d056",
   "aslxVersion": 2,
   "compilerVersion": "asl 1",
   "inputs": [
     {
       "path": "ASL.csproj",
-      "sha256": "1dc337fec6e9f1767b814bb505c90f527c4e11758f4a27afd528fd4c6bb6f47c"
+      "sha256": "c4e2adf6022317135b8857b2e29417c0b5b800be6ca81769bb0faaff8c7658cf"
     },
     {
       "path": "Build/StandardLibraryMetadata.targets",
@@ -23,12 +23,16 @@
       "sha256": "49aff092d7143dfa952adb303e38b18f79af3774f32d29627b0ea649d07de28f"
     },
     {
+      "path": "Bytecode/BytecodeGeneratorArguments.cs",
+      "sha256": "2314c29cae16cd446a21e66a3fad794a23c41f6f61b7a583472406b3d161090c"
+    },
+    {
       "path": "Bytecode/BytecodeGeneratorAsync.cs",
       "sha256": "58c83efb1e1089b3c6b3d945c40c76c81a81ab26e88f505d1223ca69ce0ba354"
     },
     {
       "path": "Bytecode/BytecodeGeneratorCalls.cs",
-      "sha256": "ba62a12b2121e6f3bbd64e36ab32e3d070c3573c4569d467de03ccc84321bcdc"
+      "sha256": "20d1b3efa9d9a5dd794773a3125f3b67ed956b5f7234c538f0be039e8b88a2a5"
     },
     {
       "path": "Bytecode/BytecodeGeneratorDynamic.cs",
@@ -36,7 +40,7 @@
     },
     {
       "path": "Bytecode/BytecodeGeneratorExpressions.cs",
-      "sha256": "aa0c3023865e1732a19aed478c2881828e47224ae12397f6a29c0f800be4169d"
+      "sha256": "aeed01339814d09d49b098f9dea3b9113c932a2fcd35441244c96a49627621ae"
     },
     {
       "path": "Bytecode/BytecodeGeneratorFinally.cs",
@@ -44,7 +48,7 @@
     },
     {
       "path": "Bytecode/BytecodeGeneratorGenerics.cs",
-      "sha256": "c55e6f4be548dab65f37d590b85f4e850efc246bc7f0e773cd608585aac53019"
+      "sha256": "b2aeaa0bc7c013346c7241d1d3358df9bc8831447a0efe50fce2978ee56ee453"
     },
     {
       "path": "Bytecode/BytecodeGeneratorInline.cs",
@@ -92,7 +96,7 @@
     },
     {
       "path": "Bytecode/Inline.cs",
-      "sha256": "6553b4fea0a68a53f6e7f78b3c9eebd511b6d586bd5fbeccd58e8e64768bc260"
+      "sha256": "53f8d8d86bae2bfab7ddb146fd095d385dfd8d39381bce5a362392b7003dd259"
     },
     {
       "path": "Bytecode/JumpThreading.cs",
@@ -104,7 +108,7 @@
     },
     {
       "path": "Bytecode/Layout.cs",
-      "sha256": "a8399a5cd97edb6a1e8731f5696c1305f5386eaa617dbd5eef1be3b8edde7a55"
+      "sha256": "0c1159f1d9b7962658d1f713aeb5284dafb4ce00316ecff39be366fdd39c93f3"
     },
     {
       "path": "Bytecode/LoopInvariants.cs",
@@ -148,7 +152,7 @@
     },
     {
       "path": "Diagnostics.cs",
-      "sha256": "416d7d3d3c2d0dba171b17933d6e98c08131fd04eb2301da331e637efa5195ad"
+      "sha256": "729aa7cb6d52f162ff37ce80055ea46d004f162fee0d4ea03906b4819491338b"
     },
     {
       "path": "Image/ASLX.cs",
@@ -180,7 +184,7 @@
     },
     {
       "path": "Image/ASLXOrigins.cs",
-      "sha256": "553c4e0d6400b647dee536ab2f2ab41348dd8703b947d38c3b1e8fa196219ad2"
+      "sha256": "5d7bd58493053c9a29cf140a4a9083d7745b963db8b76b09abd37957101982a4"
     },
     {
       "path": "Image/ASLXRuntimeCatalog.cs",
@@ -188,7 +192,7 @@
     },
     {
       "path": "Image/ASLXShapes.cs",
-      "sha256": "1c58a2e77747e5f64ef1b1ebcbb3ebc404f28679c4441aaba9a23c29ebf093d1"
+      "sha256": "4c22539445027313760f087d40807cdfed27eb73f2175f63638db64ef537b830"
     },
     {
       "path": "Image/ASLXVerifier.cs",
@@ -684,7 +688,7 @@
     },
     {
       "path": "Runtime/RuntimeLayout.cs",
-      "sha256": "993aa2979e7e45b1a784560754e639da1f144a24078686e39d5fea8a221bffa2"
+      "sha256": "c6996810fd76e14d5f16b25def7e658aa4207d1e0a527f3b5113338ee9179cea"
     },
     {
       "path": "Runtime/RuntimeRules.cs",
@@ -692,7 +696,7 @@
     },
     {
       "path": "Runtime/ScriptContext.cs",
-      "sha256": "2d6eca154c151c9e16cbfbb0764e3c77c5c30d5361a413d65f6ff0bb75338d6b"
+      "sha256": "fd1295242a8c3b644dc853dbaa2f50e2c1afb0864b56bad5b9f24a91411e6986"
     },
     {
       "path": "Runtime/ScriptForeign.cs",
@@ -700,11 +704,11 @@
     },
     {
       "path": "Runtime/ScriptObject.cs",
-      "sha256": "ebe96f7298c7d0389510e838299085f8541b9525b0792b348bb4e3adabedd8c1"
+      "sha256": "fe20ae1da9e44f04defd09127ce90afbbe3b495ea470608a36c206204783a013"
     },
     {
       "path": "Runtime/Value.cs",
-      "sha256": "d8cd1f74817890ca6334127b47363bbd75ed8bfe7966d65e34c0ae5951018fcf"
+      "sha256": "0f90a919ae7e5ef0e6b6c51f8ff5b045758bdd90a67db20f822391efd2b65dfc"
     },
     {
       "path": "Scripting/StandardLibrary.cs",
@@ -712,7 +716,7 @@
     },
     {
       "path": "Semantics/Binder.cs",
-      "sha256": "3dbfd1253638d31d84856ec8af01b18b0aeb4f2a0cf16fa4a693efecd5242db5"
+      "sha256": "5a0034dc715857f712b08c96cca078020198676f1838ad83253ff949a6902038"
     },
     {
       "path": "Semantics/BinderAsync.cs",
@@ -728,7 +732,7 @@
     },
     {
       "path": "Semantics/BinderClosures.cs",
-      "sha256": "8516614fec391bf70ae389626a05748b6104001b2467df4a7527453ad3dca144"
+      "sha256": "6cc1edc8faad4d46d779c998ca24ef5e98f1363a3f90510bc4aa4be4073d4ea0"
     },
     {
       "path": "Semantics/BinderComponents.cs",
@@ -748,7 +752,7 @@
     },
     {
       "path": "Semantics/BinderExpressions.cs",
-      "sha256": "e5c9a4bd7acac77ed2a3dd991cc3c080e70b33a37756cf8a3462977fa7ffa10b"
+      "sha256": "fb816f5cf02d1f74f5c396399cddd1dcb2dd35600d8c6a7957b03cd715b73552"
     },
     {
       "path": "Semantics/BinderFlow.cs",
@@ -768,7 +772,7 @@
     },
     {
       "path": "Semantics/BinderOperators.cs",
-      "sha256": "bd9878eb0c30ef91bf1547bcb4e66b1a19ccfaae4e6e68b234390f95ee109b0f"
+      "sha256": "388339fe4f0f074a57026dfe9954b674ec4e056c36173ce53b6f8fbded444bc5"
     },
     {
       "path": "Semantics/BinderOverloads.cs",
@@ -780,7 +784,7 @@
     },
     {
       "path": "Semantics/BinderStatements.cs",
-      "sha256": "a02cb6cec7ef38ef1032c797c2e324522ceeae4d895d48d83450acd6529b960d"
+      "sha256": "103c296c4225b290d58d3e59c6e78753c36c79bca383a3eee5f939ec7bc6a481"
     },
     {
       "path": "Semantics/BoundTree.cs",
@@ -792,7 +796,7 @@
     },
     {
       "path": "Semantics/Compilation.cs",
-      "sha256": "02d8f08178ad2ffcd5aae8ab523d5fcf1fd532d4376d4d762bb4cfd3bc5a4a6a"
+      "sha256": "0545952ce60189e1015512efb55e10a930a6110c2d9a6afc884765a867ba28ab"
     },
     {
       "path": "Semantics/CompilationShapes.cs",
@@ -800,7 +804,7 @@
     },
     {
       "path": "Semantics/CompilationStaticOrder.cs",
-      "sha256": "6be0d466c55389cea5265486fdc9bf01ae5a798852df0ef78f75c7b2c75f0b9f"
+      "sha256": "363376294709c4581e59ae0394c8c403b16ce402819047b65a695dd63abc8f3b"
     },
     {
       "path": "Semantics/Conversion.cs",
@@ -828,15 +832,15 @@
     },
     {
       "path": "Semantics/SharedVariables.cs",
-      "sha256": "1f07443f977e617105bd485573df25a2f622ad88819686a9418f01b847cb0cfd"
+      "sha256": "46c2548573e5d6a41ce2e47200f896b28f5cd985af11e229d4377b752a88bd2d"
     },
     {
       "path": "Semantics/Symbol.cs",
-      "sha256": "e574770660e08b46df15c2c57ba69e0335c5186b7b6fc6e75035a59d9a4b44db"
+      "sha256": "d1beb493c56009d44d1065f02290d1c2f21f554d4cf84f1076050b8c5f74c9b8"
     },
     {
       "path": "Semantics/Type.cs",
-      "sha256": "b2ed7e344ba5b673d56d296832f3d10e6c8732455da781f028a77419f06216f9"
+      "sha256": "3169dd0511393273fe1f0f4d1b77bdc496ef47958244f298b5758dfbbcc9b2ec"
     },
     {
       "path": "Semantics/TypeScope.cs",

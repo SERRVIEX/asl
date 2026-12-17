@@ -20,8 +20,8 @@ using ASL.Syntax;
 /// long doubled = script.Call&lt;long&gt;("Game.Rules.Double", 42);
 /// </code>
 /// Everything between — the standard library, parsing, binding, the bytecode, lowering it for Forge —
-/// is done here. Forge is the engine scripts run on; Forge AOT, writing a script out as host code ahead of time
-/// (<c>ASL_AOT</c>), is compiled in only when a build asks for it.
+/// is done here. Forge is the engine scripts run on; what a program ships can be compiled into it ahead of time
+/// (<see cref="ASL.AOT.ForgeAOT"/>).
 /// </remarks>
 public abstract partial class ASLScript
 {
@@ -186,33 +186,6 @@ public abstract partial class ASLScript
             Abandon(compiled.Compilation);
         }
     }
-
-#if ASL_AOT
-    /// <summary>Compiles a script and writes it out as host code to build into a program ahead of time: Forge's
-    /// lowering of every function it reaches, with an <c>Attach</c> that plugs them into the script.</summary>
-    /// <param name="source">The script's source.</param>
-    /// <param name="className">What to call the generated class.</param>
-    /// <param name="options">How to build it; the defaults when null.</param>
-    /// <returns>The host code.</returns>
-    /// <remarks>At run time: <c>var script = ASLScript.Forge(source); ClassName.Attach(script);</c> and every
-    /// call runs the compiled code.</remarks>
-    /// <exception cref="ASLCompileException">It does not compile.</exception>
-    public static string AOT(string source, string className, ASLOptions? options = null)
-    {
-        options ??= new ASLOptions();
-        using ASLScript script = Forge(source, new ASLOptions
-        {
-            StandardLibrary = options.StandardLibrary,
-            FileName = options.FileName,
-            Foreign = options.Foreign,
-            Output = options.Output,
-            Sources = options.Sources,
-            Listings = true,
-            KeepBytecode = true,
-        });
-        return ASL.AOT.ForgeAOT.Generate(script, className);
-    }
-#endif
 
     /// <summary>Compiles a script with the standard library (and the host's declarations) into bytecode.</summary>
     /// <param name="source">The script's source.</param>

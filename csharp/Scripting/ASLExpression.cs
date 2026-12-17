@@ -77,6 +77,9 @@ public sealed unsafe partial class ASLExpression : IDisposable
     /// <summary>Whether it is a condition (its value 1 or 0).</summary>
     public bool IsCondition => _condition;
 
+    /// <summary>The script it was made into, for compiling it ahead of time.</summary>
+    internal ASLScript Script => _script;
+
     private ASLExpression(ASLScript script, ForgeCallee* callee, bool condition, string[] variables, bool[] flags)
     {
         _script = script;

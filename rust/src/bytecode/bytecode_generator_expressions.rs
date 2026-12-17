@@ -23,6 +23,14 @@ fn is_struct(r#type: &ASLType) -> bool {
     r#type.as_aggregate().is_some_and(|a| a.definition().aggregate_kind() == AggregateKind::Struct)
 }
 
+// Where a struct read out of an `any` is written back to
+struct DynamicBack {
+    op: Op,
+    name: Option<String>,
+    span: Span,
+    operands: Vec<BytecodeOperand>,
+}
+
 /// Expressions, and the places they denote.
 impl<'a> BytecodeGenerator<'a> {
     pub(crate) fn generate_expression(&mut self, expression: Option<&BoundExpression>) -> BytecodeOperand {
@@ -284,98 +292,103 @@ impl<'a> BytecodeGenerator<'a> {
         name: &str,
         span: Span,
     ) -> BytecodeOperand {
-        let target = self.generate_expression(Some(value));
-        let given = self.generate_expression(Some(arguments));
-        if !self.builder.live() {
-            return BytecodeOperand::default();
-        }
-
-        let site_target: SiteObject = Rc::new(name.to_string());
-        let instruction = BytecodeInstruction {
-            op,
-            unwind: self.builder.current_unwind(),
-            r#type: BytecodeType::Pointer,
-            site_target: Some(site_target),
-            span,
-            result: self.builder.next_register(),
-            operands: vec![target, given],
-            ..Default::default()
+        // What a method called on a struct read out of a place (`data.pos.reset()`) changes is changed there
+        let mut back = Vec::new();
+        let target = match op {
+            Op::DynamicCall => self.generate_dynamic_place(value, &mut back),
+            _ => self.generate_expression(Some(value)),
         };
-
-        let result = instruction.result;
-        self.builder.append(instruction);
-        BytecodeOperand::register(result)
+        let given = self.generate_expression(Some(arguments));
+        let result = self.emit_dynamic(op, Some(name), span, 0, &[target, given]);
+        self.write_dynamic_back(back);
+        result
     }
 
     // A member of an `any`, read (value null) or written
     fn generate_dynamic(&mut self, member: &BoundDynamicMember, value: Option<&BoundExpression>) -> BytecodeOperand {
-        let target = self.generate_expression(Some(&member.target()));
-        let written = match value {
-            None => BytecodeOperand::default(),
-            Some(value) => self.generate_expression(Some(value)),
-        };
-        if !self.builder.live() {
-            return BytecodeOperand::default();
-        }
-
-        let site_target: SiteObject = Rc::new(member.name());
-        let mut instruction = BytecodeInstruction {
-            op: if value.is_none() { Op::DynamicGet } else { Op::DynamicSet },
-            unwind: self.builder.current_unwind(),
-            r#type: BytecodeType::Pointer,
-            site_target: Some(site_target),
-            span: member.span(),
-            result: if value.is_none() { self.builder.next_register() } else { BytecodeInstruction::NO_RESULT },
-            ..Default::default()
+        let name = member.name();
+        let Some(value) = value else {
+            let target = self.generate_expression(Some(&member.target()));
+            return self.emit_dynamic(Op::DynamicGet, Some(&name), member.span(), 0, &[target]);
         };
 
-        instruction.operands.push(target);
-        if value.is_some() {
-            instruction.operands.push(written.clone());
-        }
-
-        let result = instruction.result;
-        self.builder.append(instruction);
-        if value.is_none() {
-            BytecodeOperand::register(result)
-        } else {
-            written
-        }
+        let mut back = Vec::new();
+        let target = self.generate_dynamic_place(&member.target(), &mut back);
+        let written = self.generate_expression(Some(value));
+        self.emit_dynamic(Op::DynamicSet, Some(&name), member.span(), 0, &[target, written.clone()]);
+        self.write_dynamic_back(back);
+        if self.builder.live() { written } else { BytecodeOperand::default() }
     }
 
     fn generate_dynamic_index(&mut self, index: &BoundDynamicIndex, value: Option<&BoundExpression>) -> BytecodeOperand {
-        let target = self.generate_expression(Some(&index.target()));
-        let position = self.generate_expression(Some(&index.index()));
-        let written = match value {
-            None => BytecodeOperand::default(),
-            Some(value) => self.generate_expression(Some(value)),
+        let Some(value) = value else {
+            let target = self.generate_expression(Some(&index.target()));
+            let position = self.generate_expression(Some(&index.index()));
+            return self.emit_dynamic(Op::DynamicIndexGet, None, index.span(), 0, &[target, position]);
         };
+
+        let mut back = Vec::new();
+        let target = self.generate_dynamic_place(&index.target(), &mut back);
+        let position = self.generate_expression(Some(&index.index()));
+        let written = self.generate_expression(Some(value));
+        self.emit_dynamic(Op::DynamicIndexSet, None, index.span(), 0, &[target, position, written.clone()]);
+        self.write_dynamic_back(back);
+        if self.builder.live() { written } else { BytecodeOperand::default() }
+    }
+
+    // What something of an `any` is about to be written in. One read out of another `any` may be a copy of a struct there:
+    // `back` says where each came from, outermost first, for write_dynamic_back to put it there once it is written
+    fn generate_dynamic_place(&mut self, value: &BoundExpression, back: &mut Vec<DynamicBack>) -> BytecodeOperand {
+        match value {
+            BoundExpression::DynamicMember(member) => {
+                let owner = self.generate_dynamic_place(&member.target(), back);
+                let name = member.name();
+                let read = self.emit_dynamic(Op::DynamicGet, Some(&name), member.span(), 0, std::slice::from_ref(&owner));
+                back.push(DynamicBack { op: Op::DynamicSet, name: Some(name), span: member.span(), operands: vec![owner, read.clone()] });
+                read
+            }
+            BoundExpression::DynamicIndex(index) => {
+                let owner = self.generate_dynamic_place(&index.target(), back);
+                let position = self.generate_expression(Some(&index.index()));
+                let read = self.emit_dynamic(Op::DynamicIndexGet, None, index.span(), 0, &[owner.clone(), position.clone()]);
+                back.push(DynamicBack {
+                    op: Op::DynamicIndexSet,
+                    name: None,
+                    span: index.span(),
+                    operands: vec![owner, position, read.clone()],
+                });
+                read
+            }
+            _ => self.generate_expression(Some(value)),
+        }
+    }
+
+    // The innermost first: each is put in the one read before it
+    fn write_dynamic_back(&mut self, back: Vec<DynamicBack>) {
+        for one in back.iter().rev() {
+            self.emit_dynamic(one.op, one.name.as_deref(), one.span, 1, &one.operands);
+        }
+    }
+
+    fn emit_dynamic(&mut self, op: Op, name: Option<&str>, span: Span, constant: i64, operands: &[BytecodeOperand]) -> BytecodeOperand {
         if !self.builder.live() {
             return BytecodeOperand::default();
         }
 
-        let mut instruction = BytecodeInstruction {
-            op: if value.is_none() { Op::DynamicIndexGet } else { Op::DynamicIndexSet },
+        let writes = matches!(op, Op::DynamicSet | Op::DynamicIndexSet);
+        let result = if writes { BytecodeInstruction::NO_RESULT } else { self.builder.next_register() };
+        self.builder.append(BytecodeInstruction {
+            op,
             unwind: self.builder.current_unwind(),
             r#type: BytecodeType::Pointer,
-            span: index.span(),
-            result: if value.is_none() { self.builder.next_register() } else { BytecodeInstruction::NO_RESULT },
+            site_target: name.map(|name| Rc::new(name.to_string()) as SiteObject),
+            int_constant: constant,
+            span,
+            result,
+            operands: operands.to_vec(),
             ..Default::default()
-        };
-
-        instruction.operands.push(target);
-        instruction.operands.push(position);
-        if value.is_some() {
-            instruction.operands.push(written.clone());
-        }
-
-        let result = instruction.result;
-        self.builder.append(instruction);
-        if value.is_none() {
-            BytecodeOperand::register(result)
-        } else {
-            written
-        }
+        });
+        if writes { BytecodeOperand::default() } else { BytecodeOperand::register(result) }
     }
 
     fn generate_dynamic_binary(&mut self, binary: &BoundDynamicBinary) -> BytecodeOperand {
@@ -580,11 +593,10 @@ impl<'a> BytecodeGenerator<'a> {
 
         // An initialiser is a store per element. No shortcut: the values are expressions, and one of
         // them may be a call.
-        let element_type = self.type_of(Some(&element));
-        for (i, element) in creation.elements().iter().enumerate() {
-            let value = self.generate_expression(Some(element));
+        for (i, item) in creation.elements().iter().enumerate() {
+            let value = self.generate_expression(Some(item));
             let at = self.builder.const_int(i as i64, BytecodeType::Int);
-            self.builder.emit_void(Op::ArrayStore, element_type.clone(), None, &[array.clone(), at, value]);
+            self.builder.store_to(&Place::of_element(array.clone(), at), value, Some(&element));
         }
 
         array
@@ -628,6 +640,17 @@ impl<'a> BytecodeGenerator<'a> {
             BoundExpression::FieldAccess(access) => self.place_of_field(access),
             BoundExpression::PropertyAccess(access) => self.place_of_property(access),
             BoundExpression::ElementAccess(access) => self.place_of_element(access),
+
+            // A struct's method assigns `self` whole: where the struct is, or the copy a closure holds
+            BoundExpression::Self_(_) => Place::of_slot(match self.captured_self.clone() {
+                Some(field) => self.builder.emit_symbol(
+                    Op::FieldAddr,
+                    BytecodeType::Pointer,
+                    Some(Symbol::Field(field)),
+                    &[BytecodeOperand::parameter(0)],
+                ),
+                None => BytecodeOperand::parameter(0),
+            }),
             _ => Place::default(),
         }
     }
@@ -679,7 +702,7 @@ impl<'a> BytecodeGenerator<'a> {
         let indices = access.indices();
         let index = match indices.first() {
             None => BytecodeOperand::default(),
-            Some(first) => self.generate_expression(Some(first)),
+            Some(first) => self.generate_argument(first, &indices[1..]),
         };
 
         let Some(indexer) = access.indexer() else {

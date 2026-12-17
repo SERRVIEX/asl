@@ -29,7 +29,7 @@ struct ForgeLimitsStatics {
 }
 
 static STATICS: ForgeGlobal<ForgeLimitsStatics> =
-    ForgeGlobal::new(|| ForgeLimitsStatics { next_owner: 1, heap_limit: ASLRuntime::MOST_MEMORY });
+    ForgeGlobal::new(|| ForgeLimitsStatics { next_owner: 1, heap_limit: ASLRuntime::DEFAULT_MEMORY });
 
 // Owner IDs remain 16-bit, but a process with a few scripts should not allocate and clear
 // accounting for all 65,536 possible owners. Pages never move: a concurrent Cancel keeps
@@ -198,6 +198,12 @@ impl ForgeLimits {
         unsafe { (*state).live[index] }
     }
 
+    /// What an owner holds: kept at its last collection, plus what it made since.
+    pub fn held_by(owner: i32) -> i64 {
+        let (state, index) = page(owner);
+        unsafe { (*state).live[index] + (*state).since[index] }
+    }
+
     // ---- memory -------------------------------------------------------------------------------
 
     /// A block an owner is about to make: its bytes counted, and whether that goes past a
@@ -309,9 +315,21 @@ impl ForgeLimits {
     #[inline(always)]
     pub unsafe fn tick(f: *mut u64) {
         let context = *f.add(ForgeStack::CONTEXT_WORD) as *mut ForgeContext;
-        (*context).countdown -= 1;
+        ForgeLimits::tick_in(context, *f.add(ForgeStack::CALLEE_WORD) as *mut ForgeCallee);
+    }
+
+    /// [`tick`](ForgeLimits::tick) of a function that may have no frame.
+    #[inline(always)]
+    pub unsafe fn tick_in(context: *mut ForgeContext, callee: *mut ForgeCallee) {
+        ForgeLimits::charge_in(context, callee, 1);
+    }
+
+    /// [`charge`](ForgeLimits::charge) of a function that may have no frame.
+    #[inline(always)]
+    pub unsafe fn charge_in(context: *mut ForgeContext, callee: *mut ForgeCallee, ticks: i32) {
+        (*context).countdown -= ticks;
         if (*context).countdown <= 0 {
-            ForgeLimits::look(context, f);
+            ForgeLimits::look(context, callee);
         }
     }
 
@@ -319,10 +337,7 @@ impl ForgeLimits {
     #[inline(always)]
     pub unsafe fn charge(f: *mut u64, ticks: i32) {
         let context = *f.add(ForgeStack::CONTEXT_WORD) as *mut ForgeContext;
-        (*context).countdown -= ticks;
-        if (*context).countdown <= 0 {
-            ForgeLimits::look(context, f);
-        }
+        ForgeLimits::charge_in(context, *f.add(ForgeStack::CALLEE_WORD) as *mut ForgeCallee, ticks);
     }
 
     /// A host function came back to a script: the clock is looked at on the next tick (a slow host
@@ -352,9 +367,9 @@ impl ForgeLimits {
     }
 
     #[inline(never)]
-    unsafe fn look(context: *mut ForgeContext, f: *mut u64) {
+    unsafe fn look(context: *mut ForgeContext, callee: *mut ForgeCallee) {
         (*context).countdown = ForgeLimits::TICKS;
-        let owner = (*(*f.add(ForgeStack::CALLEE_WORD) as *mut ForgeCallee)).owner;
+        let owner = (*callee).owner;
         let (state, index) = page(owner);
         let (caller, caller_index) = page((*context).owner);
         if (*state).cancelled[index].load(Ordering::SeqCst) != 0 || (*caller).cancelled[caller_index].load(Ordering::SeqCst) != 0 {

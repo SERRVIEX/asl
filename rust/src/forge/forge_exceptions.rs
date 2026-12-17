@@ -134,13 +134,13 @@ impl ForgeExceptions {
         let layout = bridge::layout(&symbol);
         let made = Sweeper::allocate(
             f,
-            1 + layout.shapes().len() as i64,
+            layout.size() as i64,
             Sweeper::header(Sweeper::KIND_OBJECT, ForgeTypes::id(&symbol) as u64),
         );
-        let at = ForgeExceptions::message_index(&symbol);
+        let at = ForgeExceptions::message_word(&symbol);
         if at >= 0 {
             ForgeTemporaries::hold(made);
-            *made.add(1 + at as usize) = ForgeStrings::make_text(f, message) as u64;
+            *made.add(at as usize) = ForgeStrings::make_text(f, message) as u64;
             ForgeTemporaries::release(1);
         }
 
@@ -159,9 +159,9 @@ impl ForgeExceptions {
         }
 
         let type_ = ForgeTypes::type_of(id);
-        let at = ForgeExceptions::message_index(&type_);
-        let message = if at >= 0 && ForgeStrings::is_string(*exception.add(1 + at as usize) as *mut u64) {
-            ForgeStrings::text(*exception.add(1 + at as usize) as *mut u64)
+        let at = ForgeExceptions::message_word(&type_);
+        let message = if at >= 0 && ForgeStrings::is_string(*exception.add(at as usize) as *mut u64) {
+            ForgeStrings::text(*exception.add(at as usize) as *mut u64)
         } else {
             String::new()
         };
@@ -173,9 +173,9 @@ impl ForgeExceptions {
         format!("index {} is outside {} of {}", index, what, length)
     }
 
-    fn message_index(type_: &TypeSymbol) -> i32 {
+    fn message_word(type_: &TypeSymbol) -> i32 {
         match bridge::field_named(type_, "_message") {
-            Some(field) => bridge::field_index(type_, &field),
+            Some(field) => bridge::field_word(type_, &field),
             None => -1,
         }
     }

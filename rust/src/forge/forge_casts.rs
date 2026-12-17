@@ -4,6 +4,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::bytecode::layout::Layout;
+use crate::runtime::runtime_layout::RuntimeLayout;
+use crate::forge::forge_arrays::ForgeArrays;
 use crate::bytecode::bytecode_type::{BytecodeType, BytecodeTypeKind};
 use crate::forge::forge_dynamic::ForgeDynamic;
 use crate::forge::forge_exceptions::ForgeExceptions;
@@ -103,11 +106,13 @@ impl ForgeCasts {
         }
     }
 
+    #[inline(never)]
     pub unsafe fn is_primitive(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         *f.offset((*ip).a as isize) = if Self::is_of_primitive(*f.offset((*ip).b as isize) as *mut u64, (*ip).d) { 1 } else { 0 };
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn cast_array(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = *f.offset((*ip).b as isize) as *mut u64;
         let module = ForgeModule::of((*(*f.add(ForgeStack::CALLEE_WORD) as *mut ForgeCallee)).module).expect("a module that is gone");
@@ -125,6 +130,7 @@ impl ForgeCasts {
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn cast_primitive(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = *f.offset((*ip).b as isize) as *mut u64;
         if !value.is_null() && !Self::is_of_primitive(value, (*ip).d) {
@@ -141,6 +147,7 @@ impl ForgeCasts {
     }
 
     // `as string`: the string, or null
+    #[inline(never)]
     pub unsafe fn as_primitive(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let block = *f.offset((*ip).b as isize) as *mut u64;
         *f.offset((*ip).a as isize) = if Self::is_of_primitive(block, (*ip).d) { block as u64 } else { 0 };
@@ -148,12 +155,14 @@ impl ForgeCasts {
     }
 
     // Is: a flag. D is the site.
+    #[inline(never)]
     pub unsafe fn is(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         *f.offset((*ip).a as isize) = if Self::passes(*f.offset((*ip).b as isize) as *mut u64, (*ip).table, (*ip).d) { 1 } else { 0 };
         ForgeInstruction::next(ip.add(1), f)
     }
 
     // As: the object, or null
+    #[inline(never)]
     pub unsafe fn r#as(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let block = *f.offset((*ip).b as isize) as *mut u64;
         *f.offset((*ip).a as isize) = if Self::passes(block, (*ip).table, (*ip).d) { block as u64 } else { 0 };
@@ -161,6 +170,7 @@ impl ForgeCasts {
     }
 
     // A cast: null passes, anything else must pass or it is a fault
+    #[inline(never)]
     pub unsafe fn cast(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let block = *f.offset((*ip).b as isize) as *mut u64;
         if !block.is_null() && !Self::passes(block, (*ip).table, (*ip).d) {
@@ -235,6 +245,7 @@ impl ForgeCasts {
     }
 
     // A box: C is the boxed type's id
+    #[inline(never)]
     pub unsafe fn r#box(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let block = Sweeper::allocate(f, 2, Sweeper::header(Sweeper::KIND_BOX, (*ip).c as u32 as u64));
         *block.add(1) = *f.offset((*ip).b as isize);
@@ -243,6 +254,7 @@ impl ForgeCasts {
     }
 
     // An unbox: of a box, its value, fitted to the local it lands in; of a null or anything else, a fault
+    #[inline(never)]
     pub unsafe fn unbox<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let block = *f.offset((*ip).b as isize) as *mut u64;
 
@@ -301,12 +313,21 @@ impl ForgeCasts {
         }
 
         if let Some(nullable) = r#type.as_nullable() {
+            let held = nullable.element();
+            if Layout::struct_of(Some(&held)).is_some() {
+                return Self::fits_reference(value, &held);
+            }
+
             return ForgeDynamic::fit_number(value, BytecodeType::of(Some(&nullable.element())).kind, false).is_some();
         }
 
         if let Some(array) = r#type.as_array() {
             if kind != Sweeper::KIND_ARRAY {
                 return false;
+            }
+
+            if RuntimeLayout::plain_struct(Some(&array.element())).is_some() {
+                return *value as u32 == ForgeArrays::info(array.element()) as u32;
             }
 
             let mut wanted = BytecodeType::of(Some(&array.element())).kind;

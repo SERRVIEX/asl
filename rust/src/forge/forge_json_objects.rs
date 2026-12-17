@@ -1,6 +1,9 @@
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 
+use crate::bytecode::layout::Layout;
+use crate::forge::forge_cells::ForgeCells;
+use crate::forge::forge_structs::ForgeStructs;
 use crate::bytecode::bytecode_type::{BytecodeType, BytecodeTypeKind};
 use crate::forge::forge_arrays::ForgeArrays;
 use crate::forge::forge_casts::ForgeCasts;
@@ -9,7 +12,7 @@ use crate::forge::forge_exceptions::ForgeExceptions;
 use crate::forge::forge_foreign::ForgeForeign;
 use crate::forge::forge_handles::ForgeHandles;
 use crate::forge::forge_instruction::ForgeInstruction;
-use crate::forge::forge_json_plans::{quote, short_real, whole, ForgeJSONPlans};
+use crate::forge::forge_json_plans::{quote, short_real, whole, ForgeJSONPlans, JsonPlan};
 use crate::forge::forge_library_text::round_trip_invariant;
 use crate::forge::forge_ops::{ByteElement, IElement, IntElement, LongElement, SingleElement};
 use crate::forge::forge_properties::ForgeProperties;
@@ -134,6 +137,7 @@ impl ForgeJSONObjects {
     // ---- JSON.parse ---------------------------------------------------------------------------
 
     // Parse: A the result, B the text
+    #[inline(never)]
     pub unsafe fn parse(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = *f.offset((*ip).b as isize) as *mut u64;
         if text.is_null() {
@@ -165,6 +169,7 @@ impl ForgeJSONObjects {
     // ---- JSON.stringify -----------------------------------------------------------------------
 
     // Stringify: A the text, B the value, C the keys to keep (null: all), D the space (a number of spaces or a string)
+    #[inline(never)]
     pub unsafe fn stringify(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = *f.offset((*ip).b as isize) as *mut u64;
         let keys = *f.offset((*ip).c as isize) as *mut u64;
@@ -206,6 +211,7 @@ impl ForgeJSONObjects {
 
     // Describe: A the text of B, a reference no ToString of its own answered: a string itself, null "null", a number
     // as its type writes it, an object's fields and an array's items as JSON
+    #[inline(never)]
     pub unsafe fn describe(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = *f.offset((*ip).b as isize) as *mut u64;
         *f.offset((*ip).a as isize) = if !value.is_null() && Sweeper::kind_of(*value) == Sweeper::KIND_STRING {
@@ -252,6 +258,7 @@ impl ForgeJSONObjects {
 
     // Same: A whether B and C are the same value: numbers and text by value, objects and arrays entry by entry
     // (what a style or a list of dependencies is compared by), anything else by being the same object
+    #[inline(never)]
     pub unsafe fn same(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let a = *f.offset((*ip).b as isize) as *mut u64;
         let b = *f.offset((*ip).c as isize) as *mut u64;
@@ -270,11 +277,7 @@ impl ForgeJSONObjects {
         let from = RuntimeLayout::of(&source);
         let to = RuntimeLayout::of(target);
         ForgeTemporaries::hold(value);
-        let made = Sweeper::allocate(
-            f,
-            1 + to.shapes().len() as i64,
-            Sweeper::header(Sweeper::KIND_OBJECT, ForgeTypes::id(target) as u64),
-        );
+        let made = ForgeStructs::make(f, target);
         ForgeTemporaries::hold(made);
         for (field, index) in by_index(to.indices()) {
             let index = index as usize;
@@ -289,6 +292,18 @@ impl ForgeJSONObjects {
             }
 
             let wanted = ForgeDynamic::resolved(&field.r#type(), target);
+
+            // A struct goes only where that same one is kept
+            if let (Some(_), Some(held), Some(kept)) =
+                (&r#match, given.try_into().ok().and_then(|given: usize| from.struct_fields()[given].as_ref()), &to.struct_fields()[index])
+            {
+                if TypeSymbol::ptr_eq(held, kept) {
+                    let word = ForgeStructs::read_field(f, value, &from, given as usize);
+                    ForgeStructs::write_field(f, made, &to, index, word);
+                    continue;
+                }
+            }
+
             let wanted_kind = if to.references()[index] { BytecodeTypeKind::Ptr } else { BytecodeType::of(Some(&wanted)).kind };
             let mut added = 0u64;
             if r#match.is_none() && ForgeProperties::get(value, field.name(), &mut added) {
@@ -297,7 +312,7 @@ impl ForgeJSONObjects {
                     *fault = Some(format!("'{}' is a '{}' and cannot hold {}", field.name(), wanted, wrong_added));
                     break;
                 }
-                *made.add(1 + index) = fitted;
+                ForgeCells::write(made, to.places()[index], fitted);
                 continue;
             }
             let Some(r#match) = r#match.filter(|_| from.struct_fields()[given as usize].is_none()) else {
@@ -318,17 +333,17 @@ impl ForgeJSONObjects {
 
             // A null given for one that may be left out is as if it were left out (JSON writes "nothing" as null): a
             // number or a flag not there reads as its default
-            if field.is_optional() && given_kind == BytecodeTypeKind::Ptr && *value.add(1 + given) == 0 {
+            if field.is_optional() && given_kind == BytecodeTypeKind::Ptr && ForgeCells::read(value, from.places()[given]) == 0 {
                 continue;
             }
 
             let mut word = 0u64;
-            if let Some(wrong) = Self::fit(f, *value.add(1 + given), given_kind, &wanted, wanted_kind, &mut word) {
+            if let Some(wrong) = Self::fit(f, ForgeCells::read(value, from.places()[given]), given_kind, &wanted, wanted_kind, &mut word) {
                 *fault = Some(format!("'{}' is a '{}' and cannot hold {}", field.name(), wanted, wrong));
                 break;
             }
 
-            *made.add(1 + index) = word;
+            ForgeCells::write(made, to.places()[index], word);
         }
 
         ForgeTemporaries::release(2);
@@ -715,7 +730,7 @@ impl ForgeJSONObjects {
                             index.get(&field.units[..]).map_or(&Node::Nothing, |&i| &fields[i].1)
                         }
                     };
-                    *made.add(1 + field.index) = Self::make(f, value, &field.declared);
+                    ForgeCells::write(made, field.place, Self::make(f, value, &field.declared));
                 }
 
                 ForgeTemporaries::release(1);
@@ -732,6 +747,10 @@ impl ForgeJSONObjects {
 
     // An array of this element type, as `new T[length]` makes it
     pub(crate) unsafe fn new_array(f: *mut u64, element: &ASLType, length: i64) -> *mut u64 {
+        if let Some(held) = Layout::struct_of(Some(element)) {
+            return ForgeStructs::make_array(f, length, ForgeArrays::info(element), ForgeTypes::id(&held));
+        }
+
         let kind = BytecodeType::of(Some(element)).kind;
         let size: i64 = match kind {
             BytecodeTypeKind::I1 | BytecodeTypeKind::I8 => 1,
@@ -754,7 +773,12 @@ impl ForgeJSONObjects {
         }
     }
 
+    // An item's word; a struct in the array's own words (BytecodeTypeKind::Struct) as a pointer to it there
     unsafe fn load_item(array: *mut u64, index: i64, kind: BytecodeTypeKind) -> u64 {
+        if kind == BytecodeTypeKind::Struct {
+            return ForgeArrays::place(array, index) as u64;
+        }
+
         let data = array.add(2) as *mut u8;
         match kind {
             BytecodeTypeKind::I1 | BytecodeTypeKind::I8 => ByteElement::load(data, index),
@@ -830,6 +854,12 @@ impl ForgeJSONObjects {
                 if items != ForgeDynamic::item_kind(b) {
                     return false;
                 }
+                if items == BytecodeTypeKind::Struct {
+                    let held = ForgeArrays::struct_of(*a);
+                    return held == ForgeArrays::struct_of(*b)
+                        && (0..*a.add(1) as i64).all(|i| Self::same_words(ForgeArrays::place(a, i), ForgeArrays::place(b, i), held, depth + 1));
+                }
+
                 for i in 0..(*a.add(1) as i64) {
                     let (x, y) = (Self::load_item(a, i, items), Self::load_item(b, i, items));
                     let differ = if items == BytecodeTypeKind::Ptr {
@@ -849,19 +879,32 @@ impl ForgeJSONObjects {
                 if id == 0 || id != (*b & 0xFFFFFFFF) as i32 || !ForgeTypes::type_of(id).is_shape() {
                     return false;
                 }
-                let layout = RuntimeLayout::of(&ForgeTypes::type_of(id));
-                for i in 0..layout.references().len() {
-                    let (x, y) = (*a.add(1 + i), *b.add(1 + i));
-                    let differ = if layout.references()[i] { !Self::same_values(x as *mut u64, y as *mut u64, depth + 1) } else { x != y };
-                    if differ {
-                        return false;
-                    }
-                }
-
-                true
+                Self::same_words(a, b, id, depth + 1)
             }
             _ => false,
         }
+    }
+
+    // The fields of two objects (or plain structs) of a class: references by what they hold
+    unsafe fn same_words(a: *mut u64, b: *mut u64, id: i32, depth: i32) -> bool {
+        let info = ForgeTypes::infos().add(id as usize);
+        let mut reference = 0;
+        let words = (*info).bytes as usize / 8;
+        for word in 1..=words {
+            let is_reference = reference < (*info).reference_count && *(*info).reference_words.add(reference as usize) == word as i32;
+            let (x, y) = (a.add(word).read_unaligned(), b.add(word).read_unaligned());
+            if is_reference {
+                reference += 1;
+                if !Self::same_values(x as *mut u64, y as *mut u64, depth) {
+                    return false;
+                }
+            } else if x != y {
+                return false;
+            }
+        }
+
+        // What is left of a struct that does not end at a whole word
+        (8 * (words + 1)..8 + (*info).bytes as usize).all(|at| *(a as *const u8).add(at) == *(b as *const u8).add(at))
     }
 
     // A word of one kind made a place of another type: null, or what it holds that does not fit
@@ -925,7 +968,10 @@ impl ForgeJSONObjects {
             let wanted_item = BytecodeType::of(Some(&element)).kind;
 
             // Its items as they are, when they are already what is wanted
-            if item_kind == wanted_item && (item_kind != BytecodeTypeKind::Ptr || element.kind() == TypeKind::Any) {
+            if *value as u32 == ForgeArrays::info(&element) as u32
+                || item_kind == wanted_item
+                    && (!matches!(item_kind, BytecodeTypeKind::Ptr | BytecodeTypeKind::Struct) || element.kind() == TypeKind::Any)
+            {
                 return None;
             }
 
@@ -937,7 +983,12 @@ impl ForgeJSONObjects {
             let mut i = 0;
             while i < length && wrong.is_none() {
                 let mut item = 0u64;
-                wrong = Self::fit(f, Self::load_item(value, i, item_kind), item_kind, &element, wanted_item, &mut item);
+                let (given, given_kind) = if item_kind == BytecodeTypeKind::Struct {
+                    (ForgeStructs::read_element(f, value, i) as u64, BytecodeTypeKind::Ptr)
+                } else {
+                    (Self::load_item(value, i, item_kind), item_kind)
+                };
+                wrong = Self::fit(f, given, given_kind, &element, wanted_item, &mut item);
                 if wrong.is_none() {
                     Self::store_item(made, i, item);
                 }
@@ -1160,7 +1211,19 @@ impl Writer {
     // A field's or an item's word, by the kind it is held as
     unsafe fn word(&mut self, word: u64, kind: BytecodeTypeKind, r#type: Option<&ASLType>, depth: i32) -> bool {
         match kind {
-            BytecodeTypeKind::Ptr | BytecodeTypeKind::Struct => self.value(word as *mut u64, depth),
+            BytecodeTypeKind::Ptr => self.value(word as *mut u64, depth),
+
+            // In its owner's words: only its type says what it is, and nothing in it can hold it
+            BytecodeTypeKind::Struct => {
+                if depth >= ForgeJSONObjects::DEEPEST {
+                    self.fault = Some(format!("JSON.stringify went deeper than {}", ForgeJSONObjects::DEEPEST));
+                } else {
+                    let held = Layout::struct_of(r#type).expect("a struct's class");
+                    self.fields(word as *mut u64, &ForgeJSONPlans::of(ForgeTypes::id(&held)), depth, false);
+                }
+
+                true
+            }
             BytecodeTypeKind::I1 => {
                 self.append(if word != 0 { "true" } else { "false" });
                 true
@@ -1235,13 +1298,20 @@ impl Writer {
 
         // A List is the array of what it holds
         if let Some((items, count)) = plan.list {
-            let array = *value.add(1 + items) as *mut u64;
-            let length = if array.is_null() { 0 } else { *value.add(1 + count) as i64 };
+            let array = *value.add(items) as *mut u64;
+            let length = if array.is_null() { 0 } else { *value.add(count) as i64 };
             self.items(array, length, depth);
             self._open.pop();
             return true;
         }
 
+        self.fields(value, &plan, depth, true);
+        self._open.pop();
+        true
+    }
+
+    // An object's fields, then what was added to it; a struct in its owner's words has only fields
+    unsafe fn fields(&mut self, value: *mut u64, plan: &JsonPlan, depth: i32, is_object: bool) {
         self.append("{");
         let mut first = true;
         for field in plan.fields.iter() {
@@ -1252,7 +1322,7 @@ impl Writer {
                 continue;
             }
             let kind = field.kind;
-            let word = *value.add(1 + field.index);
+            let word = if kind == BytecodeTypeKind::Struct { ForgeCells::inside(value, field.place) as u64 } else { ForgeCells::read(value, field.place) };
 
             // Left out: an optional field not given, and a function
             if kind == BytecodeTypeKind::Ptr
@@ -1269,7 +1339,7 @@ impl Writer {
             self.word(word, kind, Some(&field.r#type), depth + 1);
         }
 
-        let pairs = ForgeProperties::pairs(value);
+        let pairs = if is_object { ForgeProperties::pairs(value) } else { &[] };
         let mut i = 0;
         while i < pairs.len() && pairs[i] != 0 && self.fault.is_none() {
             let name = ForgeStrings::span(pairs[i] as *mut u64);
@@ -1295,8 +1365,6 @@ impl Writer {
             self.line(depth);
         }
         self.append("}");
-        self._open.pop();
-        true
     }
 
     unsafe fn items(&mut self, array: *mut u64, length: i64, depth: i32) {

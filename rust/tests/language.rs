@@ -664,9 +664,11 @@ fn text_tests() {
     let r = run.clone();
     let s = strings(&file, "TextTooLongToMakeIsAnExceptionNotAProcessOutOfMemory");
     c.fact("TextTooLongToMakeIsAnExceptionNotAProcessOutOfMemory", move || equal(&s[0], &r(&s[1])?));
-    let r = run.clone();
-    let s = strings(&file, "ABadNumberFormatIsAFormatException");
-    c.fact("ABadNumberFormatIsAFormatException", move || equal(&s[0], &r(&s[1])?));
+    for method in ["NumbersAreFormattedAsAmericanEnglishEverywhere", "ABadNumberFormatIsAFormatException"] {
+        let r = run.clone();
+        let s = strings(&file, method);
+        c.fact(method, move || equal(&s[0], &r(&s[1])?));
+    }
     let s = strings(&file, "AnIndexOutsideAStringIsAnExceptionThatSaysWhere");
     c.fact("AnIndexOutsideAStringIsAnExceptionThatSaysWhere", move || contains(&run(&s[0])?, &s[1]));
     c.done();

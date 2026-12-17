@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::bytecode::bytecode_type::{BytecodeType, BytecodeTypeKind};
+use crate::bytecode::layout::Layout;
 use crate::forge::forge_arrays::ForgeArrays;
+use crate::forge::forge_cells::ForgeCells;
 use crate::forge::forge_casts::ForgeCasts;
 use crate::forge::forge_dynamic_calls::ForgeDynamicCalls;
 use crate::forge::forge_exceptions::ForgeExceptions;
@@ -20,7 +22,7 @@ use crate::runtime::integer_conversion::IntegerConversion;
 use crate::runtime::runtime_rules::RuntimeRules;
 use crate::semantics::owned::Owned;
 use crate::semantics::r#type::{ASLType, TypeKind};
-use crate::semantics::symbol::TypeSymbol;
+use crate::semantics::symbol::{AggregateKind, TypeSymbol};
 
 /// A member of an `any` read or written by its name: looked up on what the value is when it
 /// runs: an object's field or property, a string's or an array's `length`. A missing member reads as null;
@@ -37,6 +39,10 @@ static FIELDS: ForgeGlobal<HashMap<TypeSymbol, Rc<HashMap<String, Found>>>> = Fo
 const SITE_COUNT: usize = 256;
 static SITES: ForgeGlobal<Vec<Option<Box<FieldSite>>>> = ForgeGlobal::new(|| (0..SITE_COUNT).map(|_| None).collect());
 
+// The declared fields found last, by the instruction that asked and the class it met: no name is compared
+pub(crate) const HIT_COUNT: usize = 512;
+static HITS: ForgeGlobal<[FieldHit; HIT_COUNT]> = ForgeGlobal::new(|| [FieldHit::NONE; HIT_COUNT]);
+
 // A frame word (`f[i]`)
 macro_rules! w {
     ($f:expr, $i:expr) => {
@@ -46,46 +52,185 @@ macro_rules! w {
 
 impl ForgeDynamic {
     // Get: A the result, B the value. A member it has not is null
+    #[inline(never)]
     pub unsafe fn get(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
-        Self::read(ip, f, w!(f, (*ip).b) as *mut u64, ForgeExceptions::name_ref((*ip).table as isize as i32))
+        let target = w!(f, (*ip).b) as *mut u64;
+        let hit = Self::hit_of(ip, f, target);
+        if !hit.is_null() && (*hit).kind != BytecodeTypeKind::Struct {
+            let mut word = ForgeCells::read(target, (*hit).place);
+            if (*hit).kind != BytecodeTypeKind::Ptr {
+                let r#box = Sweeper::allocate(f, 2, Sweeper::header(Sweeper::KIND_BOX, (*hit).tag as u64));
+                *r#box.add(1) = word;
+                word = r#box as u64;
+            }
+
+            w!(f, (*ip).a) = word;
+            return ip.add(1);
+        }
+
+        Self::read(ip, f, target, ForgeExceptions::name_ref((*ip).table as isize as i32))
     }
 
     // A single-use read immediately unboxed: a declared primitive needs no temporary heap box.
     // Keep the original unbox next in memory, so every other receiver follows exactly the old path.
+    #[inline(never)]
     pub unsafe fn get_unboxed<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let target = w!(f, (*ip).b) as *mut u64;
-        let name = ForgeExceptions::name_ref((*ip).table as isize as i32);
-        if !target.is_null() {
-            if let Some(field) = Self::field_of(ip, f, target, name) {
-                if !matches!(field.kind, BytecodeTypeKind::Ptr | BytecodeTypeKind::Struct)
-                    && matches!(
-                        field.r#type.kind(),
-                        TypeKind::Bool | TypeKind::Byte | TypeKind::Char | TypeKind::Int | TypeKind::Long | TypeKind::Float | TypeKind::Double
-                    )
-                {
-                    let unbox = ip.add(1);
-                    let wanted = ForgeCasts::kind_of_tag((*unbox).d as u32).unwrap_or(BytecodeTypeKind::Void);
-                    let fitted = Self::fit_number_bits(
-                        ForgeCasts::tag_of(&field.r#type) as u32,
-                        *target.offset(field.word as isize),
-                        wanted,
-                        (*unbox).d == ForgeCasts::CHAR_TAG,
-                    );
-                    if let Some(word) = fitted {
-                        w!(f, (*ip).a) = 0; // release any box left by an earlier fallback at this loop site
-                        w!(f, (*unbox).a) = TFit::fit(word as i64);
-                        return ip.add(2);
-                    }
-                }
+        let hit = Self::hit_of(ip, f, target);
+        if !hit.is_null() && (*hit).number {
+            let unbox = ip.add(1);
+            let word = ForgeCells::read(target, (*hit).place);
+            let fitted = if (*hit).kind as u8 == (*unbox).d as u8 {
+                Some(word)
+            } else {
+                let wanted = ForgeCasts::kind_of_tag((*unbox).d as u32).unwrap_or(BytecodeTypeKind::Void);
+                Self::fit_number_bits((*hit).tag, word, wanted, (*unbox).d == ForgeCasts::CHAR_TAG)
+            };
+            if let Some(word) = fitted {
+                w!(f, (*ip).a) = 0; // release any box left by an earlier fallback at this loop site
+                w!(f, (*unbox).a) = TFit::fit(word as i64);
+                return ip.add(2);
             }
         }
 
-        Self::read(ip, f, target, name)
+        Self::read(ip, f, target, ForgeExceptions::name_ref((*ip).table as isize as i32))
     }
 
     // Set: B the object, C the value
+    #[inline(never)]
     pub unsafe fn set(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
-        Self::write(ip, f, w!(f, (*ip).b) as *mut u64, ForgeExceptions::name_ref((*ip).table as isize as i32), w!(f, (*ip).c) as *mut u64)
+        let target = w!(f, (*ip).b) as *mut u64;
+        let value = w!(f, (*ip).c) as *mut u64;
+        let hit = Self::hit_of(ip, f, target);
+        if !hit.is_null() {
+            if (*hit).open {
+                ForgeCells::write(target, (*hit).place, value as u64);
+                return ip.add(1);
+            }
+
+            if (*hit).number && !value.is_null() && Sweeper::kind_of(*value) == Sweeper::KIND_BOX && *value as u32 == (*hit).tag {
+                ForgeCells::write(target, (*hit).place, *value.add(1));
+                return ip.add(1);
+            }
+        }
+
+        Self::write(ip, f, target, ForgeExceptions::name_ref((*ip).table as isize as i32), value)
+    }
+
+    // What is written in a struct read out of a place (`data.pos.x = 1`) is written in that place: the struct read (C)
+    // copied back over the one it is a copy of, in an object (B, by the instruction's name). What was read is no such
+    // copy: nothing
+    #[inline(never)]
+    pub unsafe fn set_back(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        let value = w!(f, (*ip).c) as *mut u64;
+        if Self::is_struct(value) {
+            Self::back(ip, f, w!(f, (*ip).b) as *mut u64, ForgeExceptions::name_ref((*ip).table as isize as i32), value);
+        }
+
+        ip.add(1)
+    }
+
+    // The same for an array's element (`list[0].x = 1`): C its index, D the struct
+    #[inline(never)]
+    pub unsafe fn set_item_back(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        let value = w!(f, (*ip).d) as *mut u64;
+        let owner = w!(f, (*ip).b) as *mut u64;
+        let indices = w!(f, (*ip).c) as *mut u64;
+        if !Self::is_struct(value) || !Self::is_list(indices) || *indices.add(1) != 1 {
+            return ip.add(1);
+        }
+
+        let at = *indices.add(2) as *mut u64;
+        if let Some(member) = Self::key(at) {
+            if !Self::is_position(owner, &member) {
+                Self::back(ip, f, owner, &member, value);
+                return ip.add(1);
+            }
+        }
+
+        let mut index = 0i64;
+        let mut fault = std::ptr::null_mut();
+        if Sweeper::kind_of(*owner) == Sweeper::KIND_ARRAY
+            && Self::item_kind(owner) == BytecodeTypeKind::Struct
+            && Self::is_of(value, ForgeArrays::struct_of(*owner))
+            && Self::position(ip, f, owner, at, &mut index, &mut fault)
+        {
+            ForgeStructs::write_element(f, owner, index, value);
+        }
+
+        ip.add(1)
+    }
+
+    unsafe fn is_struct(value: *mut u64) -> bool {
+        !value.is_null()
+            && Sweeper::kind_of(*value) == Sweeper::KIND_OBJECT
+            && *value as u32 != 0
+            && (*value as u32) < ForgeCasts::BOX_TAG
+            && ForgeTypes::type_of(*value as i32).aggregate_kind() == AggregateKind::Struct
+    }
+
+    unsafe fn back(ip: *mut ForgeInstruction, f: *mut u64, target: *mut u64, name: &str, value: *mut u64) {
+        let Some(field) = Self::field_of(ip, f, target, name).filter(|field| field.kind == BytecodeTypeKind::Struct) else {
+            return;
+        };
+
+        let (inside, class) = Self::inside(target, &field);
+        if !inside.is_null() && Self::is_of(value, class) {
+            ForgeStructs::copy_deep(f, inside, value);
+        }
+    }
+
+    /// The field the instruction's own name is in an object of this class, or null for none (or no object).
+    #[inline(always)]
+    unsafe fn hit_of(ip: *mut ForgeInstruction, f: *mut u64, target: *mut u64) -> *const FieldHit {
+        if target.is_null() {
+            return std::ptr::null();
+        }
+
+        let receiver = *target & Self::RECEIVER_BITS;
+        let hit = (HITS.get() as *const FieldHit).add(Self::hit_at(ip, receiver));
+        if (*hit).address == ip && (*hit).receiver == receiver {
+            hit
+        } else {
+            Self::learn(ip, f, target)
+        }
+    }
+
+    /// A header's kind and class: what a hit was found for.
+    pub(crate) const RECEIVER_BITS: u64 = 0x3F_FFFF_FFFF;
+
+    /// Where an instruction's hit on a receiver is, in a table of [`HIT_COUNT`].
+    #[inline(always)]
+    pub(crate) fn hit_at(ip: *mut ForgeInstruction, receiver: u64) -> usize {
+        let address = ip as usize;
+        (address >> 3 ^ address >> 12 ^ receiver as usize ^ receiver as usize >> 9) & (HIT_COUNT - 1)
+    }
+
+    // Only by the name the instruction itself has: `o[key]` reads by another each time
+    #[cold]
+    #[inline(never)]
+    unsafe fn learn(ip: *mut ForgeInstruction, f: *mut u64, target: *mut u64) -> *const FieldHit {
+        let Some(field) = Self::field_of(ip, f, target, ForgeExceptions::name_ref((*ip).table as isize as i32)) else {
+            return std::ptr::null();
+        };
+
+        let receiver = *target & Self::RECEIVER_BITS;
+        let number = !matches!(field.kind, BytecodeTypeKind::Ptr | BytecodeTypeKind::Struct);
+        let hit = (HITS.get() as *mut FieldHit).add(Self::hit_at(ip, receiver));
+        *hit = FieldHit {
+            address: ip,
+            receiver,
+            place: field.place,
+            tag: if number { ForgeCasts::tag_of(&field.r#type) as u32 } else { 0 },
+            kind: field.kind,
+            number: number
+                && matches!(
+                    field.r#type.kind(),
+                    TypeKind::Bool | TypeKind::Byte | TypeKind::Char | TypeKind::Int | TypeKind::Long | TypeKind::Float | TypeKind::Double
+                ),
+            open: field.kind == BytecodeTypeKind::Ptr && field.r#type.kind() == TypeKind::Any,
+        };
+        hit
     }
 
     /// Forgets what was found of a script's classes, once the script is gone.
@@ -93,6 +238,7 @@ impl ForgeDynamic {
         unsafe {
             (*FIELDS.get()).retain(|r#type, _| !owned.owns(r#type));
             (*SITES.get()).iter_mut().for_each(|site| *site = None);
+            *HITS.get() = [FieldHit::NONE; HIT_COUNT];
         }
 
         ForgeDynamicCalls::forget_types();
@@ -108,6 +254,8 @@ impl ForgeDynamic {
                     *site = None;
                 }
             }
+
+            *HITS.get() = [FieldHit::NONE; HIT_COUNT];
         }
     }
 
@@ -138,6 +286,7 @@ impl ForgeDynamic {
 
     // Binary: A the result, B and C the operands, D the operator (a TokenKind). Numbers as numbers (two whole ones stay
     // whole one type for both), `+` with a string joins texts, == and != any two values
+    #[inline(never)]
     pub unsafe fn binary(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let left = w!(f, (*ip).b) as *mut u64;
         let right = w!(f, (*ip).c) as *mut u64;
@@ -240,6 +389,7 @@ impl ForgeDynamic {
     }
 
     // Item: A the result, B the array, C the position
+    #[inline(never)]
     pub unsafe fn item(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let array = w!(f, (*ip).b) as *mut u64;
         let indices = w!(f, (*ip).c) as *mut u64;
@@ -278,6 +428,12 @@ impl ForgeDynamic {
             return ip.add(1);
         }
 
+        // A struct: a copy of its own, as a field's is
+        if kind == BytecodeTypeKind::Struct {
+            w!(f, (*ip).a) = ForgeStructs::read_element(f, array, index) as u64;
+            return ip.add(1);
+        }
+
         let word = match kind {
             BytecodeTypeKind::I1 | BytecodeTypeKind::I8 => ByteElement::load(data, index),
             BytecodeTypeKind::I32 => IntElement::load(data, index),
@@ -289,6 +445,7 @@ impl ForgeDynamic {
     }
 
     // SetItem: B the array, C the position, D the value
+    #[inline(never)]
     pub unsafe fn set_item(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let array = w!(f, (*ip).b) as *mut u64;
         let indices = w!(f, (*ip).c) as *mut u64;
@@ -332,6 +489,20 @@ impl ForgeDynamic {
             return ip.add(1);
         }
 
+        if kind == BytecodeTypeKind::Struct {
+            if !Self::is_of(value, ForgeArrays::struct_of(*array)) {
+                return ForgeExceptions::raise(
+                    ip,
+                    f,
+                    "System.InvalidCastException",
+                    &format!("an array of '{}' cannot hold {}", ForgeArrays::element(array), Self::describe(value)),
+                );
+            }
+
+            ForgeStructs::write_element(f, array, index, value);
+            return ip.add(1);
+        }
+
         let Some(word) = Self::fit_number(value, kind, ForgeArrays::element(array).kind() == TypeKind::Char) else {
             return ForgeExceptions::raise(
                 ip,
@@ -354,6 +525,7 @@ impl ForgeDynamic {
 
     // Spread: A the new object, B an array of the objects whose fields it takes, in order, a later one of a name
     // winning (where the first had it); a part that is no object (null) gives none
+    #[inline(never)]
     pub unsafe fn spread(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeJSONObjects::collect_shapes_if_needed(f);
         let parts = w!(f, (*ip).b) as *mut u64;
@@ -378,11 +550,13 @@ impl ForgeDynamic {
             let layout = bridge::layout(&r#type);
             for (field, index) in bridge::indexed_fields(&r#type) {
                 let index = index as usize;
-                if layout.struct_fields()[index].is_some() || field.is_optional() && layout.references()[index] && *part.add(1 + index) == 0 {
+                let place = layout.places()[index];
+                let word = if layout.inline()[index] { ForgeCells::inside(part, place) as u64 } else { ForgeCells::read(part, place) };
+                if field.is_optional() && layout.references()[index] && word == 0 {
                     continue;
                 }
 
-                let entry = (field.name().to_string(), Self::resolved(&field.r#type(), &r#type), *part.add(1 + index));
+                let entry = (field.name().to_string(), Self::resolved(&field.r#type(), &r#type), word);
                 match fields.iter().position(|e| e.0 == field.name()) {
                     Some(at) => fields[at] = entry,
                     None => fields.push(entry),
@@ -407,17 +581,20 @@ impl ForgeDynamic {
         let made = ForgeJSONObjects::shape_of(&shape);
         let layout = bridge::layout(&made);
         ForgeTemporaries::hold(parts);
-        let block = Sweeper::allocate(f, 1 + layout.shapes().len() as i64, Sweeper::header(Sweeper::KIND_OBJECT, ForgeTypes::id(&made) as u64));
-        ForgeTemporaries::release(1);
+        let block = ForgeStructs::make(f, &made);
+        ForgeTemporaries::hold(block);
         for (field, index) in bridge::indexed_fields(&made) {
-            *block.add(1 + index as usize) = fields.iter().find(|e| e.0 == field.name()).map_or(0, |e| e.2);
+            let word = fields.iter().find(|e| e.0 == field.name()).map_or(0, |e| e.2);
+            ForgeStructs::write_field(f, block, &layout, index as usize, word);
         }
 
+        ForgeTemporaries::release(2);
         w!(f, (*ip).a) = block as u64;
         ForgeInstruction::next(ip.add(1), f)
     }
 
     // Truthy: A whether B is true: null, false, 0, NaN and "" are false
+    #[inline(never)]
     pub unsafe fn truthy(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = w!(f, (*ip).b) as *mut u64;
         let truth = !value.is_null() && {
@@ -444,6 +621,7 @@ impl ForgeDynamic {
 
     /// `Object.keys(o)`: an object's fields (an optional one not given left out), an array's or a
     /// string's positions as text; nothing else has any.
+    #[inline(never)]
     pub unsafe fn keys(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = w!(f, (*ip).b) as *mut u64;
         let mut keys: Vec<String> = Vec::new();
@@ -454,7 +632,7 @@ impl ForgeDynamic {
                 let r#type = ForgeTypes::type_of(id as i32);
                 let layout = bridge::layout(&r#type);
                 for (field, index) in bridge::indexed_fields(&r#type) {
-                    if field.is_optional() && layout.references()[index as usize] && *value.add(1 + index as usize) == 0 {
+                    if field.is_optional() && layout.references()[index as usize] && ForgeCells::read(value, layout.places()[index as usize]) == 0 {
                         continue;
                     }
 
@@ -487,11 +665,11 @@ impl ForgeDynamic {
         ForgeInstruction::next(ip.add(1), f)
     }
 
-    /// An array of numbers (or flags, or characters) as an `any[]` of their boxes, made anew; an array of
+    /// An array of numbers (or flags, or characters, or structs) as an `any[]` of their boxes, made anew; an array of
     /// references as it is: an array held in an any given where an `any[]` is wanted.
     pub unsafe fn boxed_items(f: *mut u64, array: *mut u64) -> *mut u64 {
         let kind = Self::item_kind(array);
-        if kind == BytecodeTypeKind::Ptr || kind == BytecodeTypeKind::Struct {
+        if kind == BytecodeTypeKind::Ptr {
             return array;
         }
 
@@ -509,6 +687,11 @@ impl ForgeDynamic {
         ForgeTemporaries::hold(array);
         let tag = ForgeCasts::tag_of(&element);
         for i in 0..length {
+            if kind == BytecodeTypeKind::Struct {
+                *made.add(2 + i) = ForgeStructs::read_element(f, array, i as i64) as u64;
+                continue;
+            }
+
             let data = array.add(2) as *mut u8;
             let word = match kind {
                 BytecodeTypeKind::I1 | BytecodeTypeKind::I8 => ByteElement::load(data, i as i64),
@@ -534,11 +717,11 @@ impl ForgeDynamic {
             return ForgeProperties::get(target, name, value);
         };
 
-        let word = *target.offset(field.word as isize);
+        let word = ForgeCells::read(target, field.place);
         if field.kind == BytecodeTypeKind::Ptr {
             *value = word;
         } else if field.kind == BytecodeTypeKind::Struct {
-            *value = if word == 0 { 0 } else { ForgeStructs::copied(f, word as *mut u64) as u64 };
+            *value = Self::struct_of(f, target, &field) as u64;
         } else {
             let r#box = Sweeper::allocate(f, 2, Sweeper::header(Sweeper::KIND_BOX, ForgeCasts::tag_of(&field.r#type) as u32 as u64));
             *r#box.add(1) = word;
@@ -670,6 +853,7 @@ impl ForgeDynamic {
         !value.is_null() && Sweeper::kind_of(*value) == Sweeper::KIND_ARRAY && (*value & Sweeper::ARRAY_OF_REFERENCES) != 0
     }
 
+    #[inline(never)]
     pub unsafe fn not_a_list(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeExceptions::raise(ip, f, "System.InvalidOperationException", "a dynamic access was given arguments that are not a list")
     }
@@ -775,7 +959,7 @@ impl ForgeDynamic {
             return ip.add(1);
         };
 
-        let word = *target.offset(field.word as isize);
+        let word = ForgeCells::read(target, field.place);
         if field.kind == BytecodeTypeKind::Ptr {
             w!(f, (*ip).a) = word;
             return ip.add(1);
@@ -783,7 +967,7 @@ impl ForgeDynamic {
 
         // A struct inside: a copy of its own, as reading a struct gives one (what the `any` is handed cannot change it)
         if field.kind == BytecodeTypeKind::Struct {
-            w!(f, (*ip).a) = if word == 0 { 0 } else { ForgeStructs::copied(f, word as *mut u64) as u64 };
+            w!(f, (*ip).a) = Self::struct_of(f, target, &field) as u64;
             return ip.add(1);
         }
 
@@ -816,8 +1000,8 @@ impl ForgeDynamic {
 
         // A struct inside: the struct given copied into it, when it is one of its class
         if field.kind == BytecodeTypeKind::Struct {
-            let inside = *target.offset(field.word as isize) as *mut u64;
-            if value.is_null() || inside.is_null() || Sweeper::kind_of(*value) != Sweeper::KIND_OBJECT || (*value & 0xFFFFFFFF) != (*inside & 0xFFFFFFFF) {
+            let (inside, class) = Self::inside(target, &field);
+            if inside.is_null() || !Self::is_of(value, class) {
                 return ForgeExceptions::raise(
                     ip,
                     f,
@@ -826,7 +1010,7 @@ impl ForgeDynamic {
                 );
             }
 
-            ForgeStructs::copy_deep(inside, value);
+            ForgeStructs::copy_deep(f, inside, value);
             return ip.add(1);
         }
 
@@ -842,8 +1026,31 @@ impl ForgeDynamic {
             );
         };
 
-        *target.offset(field.word as isize) = word;
+        ForgeCells::write(target, field.place, word);
         ip.add(1)
+    }
+
+    // A struct an object holds, as a copy of its own
+    unsafe fn struct_of(f: *mut u64, target: *mut u64, field: &Found) -> *mut u64 {
+        match Self::inside(target, field) {
+            (inside, _) if inside.is_null() => inside,
+            (inside, class) => ForgeStructs::boxed(f, inside, class),
+        }
+    }
+
+    // A struct an object holds where it is, and its class
+    unsafe fn inside(target: *mut u64, field: &Found) -> (*mut u64, i32) {
+        if field.inline != 0 {
+            return (ForgeCells::inside(target, field.place), field.inline);
+        }
+
+        let held = ForgeCells::read(target, field.place) as *mut u64;
+        (held, if held.is_null() { 0 } else { *held as i32 })
+    }
+
+    // Whether a value is an object of exactly this class
+    unsafe fn is_of(value: *mut u64, class: i32) -> bool {
+        !value.is_null() && Sweeper::kind_of(*value) == Sweeper::KIND_OBJECT && *value as i32 == class
     }
 
     unsafe fn boxed(ip: *mut ForgeInstruction, f: *mut u64, word: u64, kind: BytecodeTypeKind, r#type: Option<&ASLType>) -> *mut ForgeInstruction {
@@ -922,7 +1129,11 @@ impl ForgeDynamic {
             } else {
                 BytecodeType::of(Some(&held)).kind
             };
-            found.insert(field.name().to_string(), Found { word: 1 + index, kind, r#type: held });
+            let inline = match &layout.struct_fields()[index as usize] {
+                Some(plain) if layout.inline()[index as usize] => ForgeTypes::id(plain),
+                _ => 0,
+            };
+            found.insert(field.name().to_string(), Found { place: layout.places()[index as usize], kind, r#type: held, inline });
         }
 
         let found = Rc::new(found);
@@ -948,8 +1159,7 @@ impl ForgeDynamic {
             }
 
             if let Some(array) = field.r#type.as_array() {
-                let holds = ((*value & Sweeper::ARRAY_OF_REFERENCES) != 0) == (BytecodeType::of(Some(&array.element())).kind == BytecodeTypeKind::Ptr);
-                return (kind == Sweeper::KIND_ARRAY && holds).then_some(value as u64);
+                return (kind == Sweeper::KIND_ARRAY && Self::holds_items_of(value, &array.element())).then_some(value as u64);
             }
 
             if let Some(aggregate) = field.r#type.as_aggregate() {
@@ -965,6 +1175,15 @@ impl ForgeDynamic {
         }
 
         Self::fit_number(value, field.kind, field.r#type.kind() == TypeKind::Char)
+    }
+
+    /// Whether an array's items are laid out as those of an array of this: code that knows it as one can read it.
+    pub(crate) unsafe fn holds_items_of(array: *mut u64, element: &ASLType) -> bool {
+        if Layout::struct_of(Some(element)).is_some() {
+            *array as u32 == ForgeArrays::info(element) as u32
+        } else {
+            Self::item_kind(array) == BytecodeType::of(Some(element)).kind
+        }
     }
 
     unsafe fn is_position(target: *mut u64, key: &str) -> bool {
@@ -1137,9 +1356,12 @@ impl ForgeDynamic {
 // Where a field is, what it holds, its type
 #[derive(Clone)]
 struct Found {
-    word: i32,
+    place: i32,
     kind: BytecodeTypeKind,
     r#type: ASLType,
+
+    // The class of a struct in the object's own words, 0 for anything else
+    inline: i32,
 }
 
 // A cached field lookup at one site: the receiver's class and the name, what was found (None for no field)
@@ -1148,6 +1370,31 @@ struct FieldEntry {
     r#type: Option<TypeSymbol>,
     name: Box<str>,
     field: Option<Found>,
+}
+
+#[derive(Clone, Copy)]
+struct FieldHit {
+    address: *mut ForgeInstruction,
+    receiver: u64,
+    place: i32,
+    tag: u32,
+    kind: BytecodeTypeKind,
+
+    // A plain number or flag, and a field that holds anything
+    number: bool,
+    open: bool,
+}
+
+impl FieldHit {
+    const NONE: FieldHit = FieldHit {
+        address: std::ptr::null_mut(),
+        receiver: 0,
+        place: 0,
+        tag: 0,
+        kind: BytecodeTypeKind::Void,
+        number: false,
+        open: false,
+    };
 }
 
 #[derive(Default)]

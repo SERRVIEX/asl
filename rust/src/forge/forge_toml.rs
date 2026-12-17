@@ -36,6 +36,7 @@ impl ForgeTOML {
     // ---- TOML ----------------------------------------------------------------------------------
 
     // TOML.parse: A the root table, B the text
+    #[inline(never)]
     pub unsafe fn parse(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if text.is_null() {
@@ -53,6 +54,7 @@ impl ForgeTOML {
     }
 
     // TOML.stringify: A the text, B the table
+    #[inline(never)]
     pub unsafe fn stringify(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let table = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if table.is_null() {
@@ -75,6 +77,7 @@ impl ForgeTOML {
     // ---- TomlTable: B the table, C the path ----------------------------------------------------
 
     // get(path): A the value, null when the path leads nowhere
+    #[inline(never)]
     pub unsafe fn get(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::found(ip, f) {
             Ok(value) => ForgeData::answer(ip, f, value),
@@ -83,6 +86,7 @@ impl ForgeTOML {
     }
 
     // getString(path, otherwise): D what is answered when there is nothing there
+    #[inline(never)]
     pub unsafe fn get_string(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = match Self::found(ip, f) {
             Ok(value) => value,
@@ -96,6 +100,7 @@ impl ForgeTOML {
     }
 
     // getInt(path, otherwise)
+    #[inline(never)]
     pub unsafe fn get_int(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::found(ip, f) {
             Ok(0) => ForgeData::answer(ip, f, ForgeLibrary::word(f, (*ip).d)),
@@ -105,6 +110,7 @@ impl ForgeTOML {
     }
 
     // getLong(path, otherwise)
+    #[inline(never)]
     pub unsafe fn get_long(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::found(ip, f) {
             Ok(0) => ForgeData::answer(ip, f, ForgeLibrary::word(f, (*ip).d)),
@@ -114,6 +120,7 @@ impl ForgeTOML {
     }
 
     // getDouble(path, otherwise)
+    #[inline(never)]
     pub unsafe fn get_double(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::found(ip, f) {
             Ok(0) => ForgeData::answer(ip, f, ForgeLibrary::word(f, (*ip).d)),
@@ -123,6 +130,7 @@ impl ForgeTOML {
     }
 
     // getBool(path, otherwise)
+    #[inline(never)]
     pub unsafe fn get_bool(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::found(ip, f) {
             Ok(0) => ForgeData::answer(ip, f, ForgeLibrary::word(f, (*ip).d)),
@@ -132,6 +140,7 @@ impl ForgeTOML {
     }
 
     // getTable(path): null when there is nothing there
+    #[inline(never)]
     pub unsafe fn get_table(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = match Self::found(ip, f) {
             Ok(value) => value,
@@ -145,6 +154,7 @@ impl ForgeTOML {
     }
 
     // getArray(path): null when there is nothing there
+    #[inline(never)]
     pub unsafe fn get_array(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = match Self::found(ip, f) {
             Ok(value) => value,
@@ -158,6 +168,7 @@ impl ForgeTOML {
     }
 
     // has(path)
+    #[inline(never)]
     pub unsafe fn has(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::found(ip, f) {
             Ok(value) => ForgeData::answer(ip, f, if value != 0 { 1 } else { 0 }),
@@ -166,6 +177,7 @@ impl ForgeTOML {
     }
 
     // set(path, value): A the table, D the value (null takes the key away). The tables missing on the way are made
+    #[inline(never)]
     pub unsafe fn set(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let table = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if table.is_null() {
@@ -197,6 +209,7 @@ impl ForgeTOML {
     }
 
     // remove(path): A whether there was a value; a key taken out of its table, an item out of its array
+    #[inline(never)]
     pub unsafe fn remove(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let table = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if table.is_null() {
@@ -252,6 +265,7 @@ impl ForgeTOML {
     }
 
     // keys(): A its keys, in order
+    #[inline(never)]
     pub unsafe fn keys(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let table = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if table.is_null() {
@@ -272,6 +286,7 @@ impl ForgeTOML {
     // ---- TomlArray: B the array, C the index ---------------------------------------------------
 
     // get(index)
+    #[inline(never)]
     pub unsafe fn item_at(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::at(ip, f) {
             Ok(value) => ForgeData::answer(ip, f, value),
@@ -279,6 +294,7 @@ impl ForgeTOML {
         }
     }
 
+    #[inline(never)]
     pub unsafe fn string_at(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::at(ip, f) {
             Ok(value) if ForgeStrings::is_string(value as *mut u64) => ForgeData::answer(ip, f, value),
@@ -287,6 +303,7 @@ impl ForgeTOML {
         }
     }
 
+    #[inline(never)]
     pub unsafe fn int_at(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::at(ip, f) {
             Ok(value) => Self::as_int(ip, f, value, false),
@@ -294,6 +311,7 @@ impl ForgeTOML {
         }
     }
 
+    #[inline(never)]
     pub unsafe fn long_at(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::at(ip, f) {
             Ok(value) => Self::as_long(ip, f, value, false),
@@ -301,6 +319,7 @@ impl ForgeTOML {
         }
     }
 
+    #[inline(never)]
     pub unsafe fn double_at(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::at(ip, f) {
             Ok(value) => Self::as_double(ip, f, value, false),
@@ -308,6 +327,7 @@ impl ForgeTOML {
         }
     }
 
+    #[inline(never)]
     pub unsafe fn bool_at(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::at(ip, f) {
             Ok(value) => Self::as_bool(ip, f, value, false),
@@ -315,6 +335,7 @@ impl ForgeTOML {
         }
     }
 
+    #[inline(never)]
     pub unsafe fn table_at(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::at(ip, f) {
             Ok(value) if ForgeData::shape_of(f, TABLE_CLASS).holds(value as *mut u64) => ForgeData::answer(ip, f, value),
@@ -323,6 +344,7 @@ impl ForgeTOML {
         }
     }
 
+    #[inline(never)]
     pub unsafe fn array_at(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         match Self::at(ip, f) {
             Ok(value) if ForgeData::shape_of(f, ARRAY_CLASS).holds(value as *mut u64) => ForgeData::answer(ip, f, value),
@@ -332,6 +354,7 @@ impl ForgeTOML {
     }
 
     // set(index, value): A the array, D the value
+    #[inline(never)]
     pub unsafe fn set_at(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         if let Err(fault) = Self::at(ip, f) {
             return fault;
@@ -348,6 +371,7 @@ impl ForgeTOML {
     }
 
     // add(value): A the array, C the value
+    #[inline(never)]
     pub unsafe fn add(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let array = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if array.is_null() {
@@ -368,6 +392,7 @@ impl ForgeTOML {
     }
 
     // removeAt(index)
+    #[inline(never)]
     pub unsafe fn remove_at(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         if let Err(fault) = Self::at(ip, f) {
             return fault;
@@ -379,6 +404,7 @@ impl ForgeTOML {
     }
 
     // values(): A its items, a new array
+    #[inline(never)]
     pub unsafe fn values(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let array = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if array.is_null() {
@@ -397,6 +423,7 @@ impl ForgeTOML {
     }
 
     // inline(): A the array as TOML writes it in a line
+    #[inline(never)]
     pub unsafe fn inline(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let array = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if array.is_null() {

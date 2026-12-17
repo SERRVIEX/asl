@@ -2,7 +2,7 @@
   "name": "asl",
   "displayName": "ASL",
   "description": "ASL: its grammar, snippets, file icons, its language server (diagnostics, hover, go to definition, references, rename, completion) and a preview of compiled .aslx files",
-  "version": "0.3.1",
+  "version": "1.0.0",
   "publisher": "asl",
   "engines": {
     "vscode": "^1.80.0"

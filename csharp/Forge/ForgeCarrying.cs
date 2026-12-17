@@ -1,5 +1,4 @@
 #nullable enable
-using System.Collections.Generic;
 
 namespace ASL.Forge;
 
@@ -7,32 +6,25 @@ namespace ASL.Forge;
 /// instruction carries (ForgeOps' IntK, RealK...): what ForgeCompiler lowers <c>n - 1</c> and <c>n &lt;= 0</c> to.</summary>
 internal static unsafe class ForgeCarrying
 {
-    private static Dictionary<nint, (nint Carrying, bool Real)>? _carrying;
-    private static HashSet<nint>? _real;
+    internal static readonly HandlerTable<(nint Carrying, bool Real)> Carrying = new(Fill);
+
+    // The carrying handlers themselves, and which of them carry a real
+    private static readonly HandlerTable<bool> Real = new(static _ => Carrying.Fill());
 
     /// <summary>The carrying form of a handler and whether its constant is a real, or 0 when it has none.</summary>
-    public static (nint Carrying, bool Real) Of(nint handler)
-    {
-        Make();
-        return _carrying!.GetValueOrDefault(handler);
-    }
+    public static (nint Carrying, bool Real) Of(nint handler) => Carrying.Of(handler);
 
-    /// <summary>Whether a carrying handler's constant is a real (its bits in Table) rather than an integer (in D).</summary>
-    public static bool IsReal(nint carrying)
-    {
-        Make();
-        return _real!.Contains(carrying);
-    }
+    /// <summary>Whether a carrying handler's constant is a real (its bits in Real) rather than an integer (in D).</summary>
+    public static bool IsReal(nint carrying) => Real.Of(carrying);
 
-    private static void Make()
+    private static void Fill(HandlerTable<(nint Carrying, bool Real)> table)
     {
-        if (_carrying is not null)
+        void Add(nint handler, nint carrying, bool real)
         {
-            return;
+            table.Add(handler, (carrying, real));
+            Real.Add(carrying, real);
         }
 
-        _carrying = [];
-        _real = [];
         Add((nint)(delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)&ForgeOps.Int<AddI, Int32Wide>, (nint)(delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)&ForgeOps.IntK<AddI, Int32Wide>, false);
         Add((nint)(delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)&ForgeOps.Int<AddI, ByteWide>, (nint)(delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)&ForgeOps.IntK<AddI, ByteWide>, false);
         Add((nint)(delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)&ForgeOps.Int<AddI, Whole>, (nint)(delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)&ForgeOps.IntK<AddI, Whole>, false);
@@ -127,14 +119,5 @@ internal static unsafe class ForgeCarrying
         Add((nint)(delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)&ForgeOps.CompareReal<NeR, ByteWide>, (nint)(delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)&ForgeOps.CompareRealK<NeR, ByteWide>, true);
         Add((nint)(delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)&ForgeOps.CompareReal<NeR, Whole>, (nint)(delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)&ForgeOps.CompareRealK<NeR, Whole>, true);
         Add((nint)(delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)&ForgeOps.BranchReal<NeR>, (nint)(delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)&ForgeOps.BranchRealK<NeR>, true);
-    }
-
-    private static void Add(nint handler, nint carrying, bool real)
-    {
-        _carrying![handler] = (carrying, real);
-        if (real)
-        {
-            _real!.Add(carrying);
-        }
     }
 }

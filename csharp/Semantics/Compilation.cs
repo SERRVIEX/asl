@@ -91,9 +91,6 @@ public sealed partial class Compilation
     /// <see cref="Release()"/> has run; empty before.</summary>
     public Owned OwnTypes { get; private set; } = new([]);
 
-    /// <summary>The types this compilation's own files declare, while it is being compiled.</summary>
-    public IEnumerable<TypeSymbol> DeclaredTypes => _typeFiles.Keys;
-
     /// <summary>Every static initialiser, each after the ones whose statics it reads.</summary>
     /// <remarks>
     /// <para>
@@ -242,6 +239,11 @@ public sealed partial class Compilation
         foreach ((TypeSymbol type, ParsedFile file) in _typeFiles.Where(t => !t.Key.IsShape))
         {
             DeclareMembers(type, file);
+        }
+
+        foreach ((TypeSymbol type, ParsedFile file) in _typeFiles.Where(t => t.Key.AggregateKind == AggregateKind.Struct))
+        {
+            CheckStructFields(type, file);
         }
 
         foreach (ParsedFile file in _files)
@@ -1512,6 +1514,28 @@ public sealed partial class Compilation
         }
 
         return false;
+    }
+
+    // A struct's fields are stored in it, so one that holds the struct itself would have no end: the error is at the field
+    private void CheckStructFields(TypeSymbol type, ParsedFile file)
+    {
+        foreach (FieldSymbol field in type.Members.OfType<FieldSymbol>().Where(f => !f.IsStatic))
+        {
+            if (Bytecode.Layout.StructOf(field.Type) is null || !Holds(field.Type, type, [])) continue;
+            Diagnostics.Error(DiagId.StructInItself, field.Span, $"'{type.Name}' cannot hold '{field.Type}' in '{field.Name}': it would hold itself", file.File)
+                .Add(new Note(default, $"a struct is stored where its field is; make it a class, '{field.Type}?' or an array"));
+        }
+    }
+
+    // Whether a value of a struct type has one of the struct in it, at any depth
+    private static bool Holds(ASLType held, TypeSymbol type, HashSet<ASLType> seen)
+    {
+        if (held is not AggregateType aggregate || Bytecode.Layout.StructOf(held) is null || !seen.Add(held)) return false;
+        TypeSymbol definition = aggregate.Definition.InstantiatedFrom ?? aggregate.Definition;
+        if (ReferenceEquals(definition, type)) return true;
+        IReadOnlyList<ASLType> arguments = aggregate.Definition.InstantiatedFrom is null ? aggregate.TypeArguments : aggregate.Definition.TypeArguments;
+        return definition.Members.OfType<FieldSymbol>().Where(f => !f.IsStatic)
+            .Any(f => Holds(Runtime.RuntimeLayout.Resolve(f.Type, definition, arguments), type, seen));
     }
 
     private static IReadOnlyList<TypeParameterSymbol> DeclareTypeParameters(

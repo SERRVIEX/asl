@@ -16,8 +16,11 @@ internal unsafe struct ForgeTypeInfo
     public int ReferenceCount;
     public int* ReferenceWords;
 
-    /// <summary>How many fields its objects have (a struct copy copies that many words).</summary>
-    public int Fields;
+    /// <summary>How many bytes its objects' fields take, those of the plain structs among them.</summary>
+    public int Bytes;
+
+    /// <summary>How many words its objects take, and the structs behind their fields.</summary>
+    public ForgeStructPlan* Plan;
 }
 
 /// <summary>
@@ -81,6 +84,7 @@ internal static unsafe class ForgeTypes
             Ids.Remove(type);
             Types[id] = null!;
             NativeMemory.Free(_infos[id].ReferenceWords);
+            NativeMemory.Free(_infos[id].Plan);
             _infos[id] = default;
             Free.Push(id);
         }
@@ -117,24 +121,12 @@ internal static unsafe class ForgeTypes
             _capacity = capacity;
         }
 
-        // An object is its header then a word per field, in the layout's order; a struct field holds
-        // its own object, which the collector follows like any reference
-        RuntimeLayout layout = RuntimeLayout.Of(type);
-        bool[] references = [.. layout.References.Select((r, i) => r || layout.StructFields[i] is not null)];
-        int count = references.Count(r => r);
-        var words = (int*)NativeMemory.Alloc((nuint)Math.Max(count, 1) * sizeof(int));
-        int at = 0;
-        for (int i = 0; i < references.Length; i++)
-        {
-            if (references[i])
-            {
-                words[at++] = 1 + i;
-            }
-        }
-
-        _infos[id].Fields = references.Length;
-        _infos[id].ReferenceCount = count;
-        _infos[id].ReferenceWords = words;
+        ForgeStructStorage storage = ForgeStructStorage.Of(type);
+        _infos[id].Bytes = RuntimeLayout.Of(type).Bytes;
+        _infos[id].ReferenceCount = storage.References.Count;
+        _infos[id].ReferenceWords = (int*)NativeMemory.Alloc((nuint)Math.Max(storage.References.Count, 1) * sizeof(int));
+        for (int i = 0; i < storage.References.Count; i++) _infos[id].ReferenceWords[i] = storage.References[i];
+        _infos[id].Plan = storage.Plan();
         return id;
     }
 }

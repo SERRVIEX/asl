@@ -7,6 +7,16 @@ use crate::syntax::node::ParameterMode;
 use crate::syntax::statements::{BlockStatement, Statement};
 use crate::syntax::syntax_walker::{walk_expression, walk_statement, SyntaxWalker};
 
+/// What [`SharedVariables::in`] finds in a body.
+#[derive(Default)]
+pub(crate) struct SharedNames {
+    /// The names written.
+    pub written: HashSet<String>,
+
+    /// The names only changed inside.
+    pub changed: HashSet<String>,
+}
+
 /// The names in a body that an anonymous function shares with what made it.
 ///
 /// A name an anonymous function uses without declaring it, and that something writes — the function
@@ -17,8 +27,12 @@ use crate::syntax::syntax_walker::{walk_expression, walk_statement, SyntaxWalker
 /// By name, from the syntax, before anything is bound, because the write may come after the function.
 /// A name that happens to match in two places is shared in both, which costs one small object and is
 /// never wrong.
+///
+/// One only changed inside (`at.x = 1`, `at.move()`) is shared when it is a struct, whose values are the
+/// variable's own; an object is the same one on both sides however it is held.
 pub(crate) struct SharedVariables {
     written: HashSet<String>,
+    changed: HashSet<String>,
     captured: HashSet<String>,
     declared_by_function: Vec<HashSet<String>>,
 }
@@ -28,14 +42,40 @@ impl SharedVariables {
     ///
     /// * `body` - The body.
     ///
-    /// Returns the names.
-    pub fn r#in(body: Option<&Rc<BlockStatement>>) -> HashSet<String> {
-        let mut scan = SharedVariables { written: HashSet::new(), captured: HashSet::new(), declared_by_function: Vec::new() };
+    /// Returns the names written, and those only changed inside: shared when they are structs.
+    pub fn r#in(body: Option<&Rc<BlockStatement>>) -> SharedNames {
+        let mut scan = SharedVariables {
+            written: HashSet::new(),
+            changed: HashSet::new(),
+            captured: HashSet::new(),
+            declared_by_function: Vec::new(),
+        };
         let statement = body.map(|b| Statement::BlockStatement(b.clone()));
         scan.visit_statement(statement.as_ref());
-        let written = std::mem::take(&mut scan.written);
-        scan.captured.retain(|name| written.contains(name));
-        scan.captured
+        let captured = scan.captured;
+        scan.written.retain(|name| captured.contains(name));
+        scan.changed.retain(|name| captured.contains(name));
+        SharedNames { written: scan.written, changed: scan.changed }
+    }
+
+    // What an expression writes: the name itself, or something in what it names
+    fn write(&mut self, target: Option<&Expression>) {
+        if let Some(Expression::NameExpression(name)) = target {
+            self.written.insert(name.name.clone());
+        } else if let Some(root) = Self::root_of(target) {
+            self.changed.insert(root);
+        }
+    }
+
+    // The name at the start of `name.field[0].field`
+    fn root_of(expression: Option<&Expression>) -> Option<String> {
+        match expression? {
+            Expression::NameExpression(name) => Some(name.name.clone()),
+            Expression::MemberAccessExpression(member) => Self::root_of(member.target.as_ref()),
+            Expression::ElementAccessExpression(element) => Self::root_of(element.target.as_ref()),
+            Expression::ParenthesizedExpression(inner) => Self::root_of(inner.inner.as_ref()),
+            _ => None,
+        }
     }
 }
 
@@ -49,31 +89,27 @@ impl SyntaxWalker for SharedVariables {
             }
 
             Some(Expression::AssignmentExpression(assignment)) => {
-                if let Some(Expression::NameExpression(target)) = &assignment.target {
-                    self.written.insert(target.name.clone());
-                }
+                self.write(assignment.target.as_ref());
             }
 
             Some(Expression::UnaryExpression(unary)) if matches!(unary.operator, TokenKind::PlusPlus | TokenKind::MinusMinus) => {
-                if let Some(Expression::NameExpression(operand)) = &unary.operand {
-                    self.written.insert(operand.name.clone());
-                }
+                self.write(unary.operand.as_ref());
             }
 
             Some(Expression::PostfixExpression(postfix))
                 if matches!(postfix.operator, TokenKind::PlusPlus | TokenKind::MinusMinus) =>
             {
-                if let Some(Expression::NameExpression(operand)) = &postfix.operand {
-                    self.written.insert(operand.name.clone());
-                }
+                self.write(postfix.operand.as_ref());
             }
 
             Some(Expression::InvocationExpression(invocation)) => {
+                // (A method may change the struct it is called on)
+                if let Some(Expression::MemberAccessExpression(called)) = &invocation.target {
+                    self.changed.extend(Self::root_of(called.target.as_ref()));
+                }
                 for argument in &invocation.arguments {
                     if matches!(argument.mode, ParameterMode::Ref | ParameterMode::Out) {
-                        if let Some(Expression::NameExpression(passed)) = &argument.value {
-                            self.written.insert(passed.name.clone());
-                        }
+                        self.write(argument.value.as_ref());
                     }
                 }
             }

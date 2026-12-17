@@ -2,6 +2,7 @@ namespace ASL.Tests.Unit;
 
 using ASL.Forge;
 using ASL.Image;
+using ASL.Runtime;
 using ASL.Semantics;
 
 [Collection("Limits")]
@@ -74,51 +75,98 @@ public class StructStorageTests
         using ForgeGate.Hold gate = ForgeGate.Enter();
         TypeSymbol type = script.Compilation.FindType("Branch")!;
         ulong info = ForgeArrays.Info(script.Compilation.Types.Aggregate(type));
-        ulong* array = ForgeStructs.MakeArray(null, 40, info, type);
-        var branch = (ulong*)array[2 + 17];
-        var leaf = (ulong*)branch[1];
-        Assert.Equal((ulong)array, branch[-1]);
-        Assert.Equal((ulong)array, leaf[-1]);
-        Assert.Equal(Sweeper.KindObject, Sweeper.KindOf(*leaf));
-        int root = ForgeRoots.Hold(leaf);
-        try
+        foreach (int length in new[] { 40, 4000 })
         {
-            leaf[1] = 42;
-            leaf[2] = (ulong)ForgeStrings.Make(null, "held by an interior reference");
-            ForgeProperties.Set(null, leaf, "extra", ForgeStrings.Make(null, "also held"));
-            for (int i = 0; i < 4; i++)
+            ulong* array = ForgeStructs.MakeArray(null, length, info, ForgeTypes.Id(type));
+
+            // One element after another, its four values and nothing else: a struct's pointer is to the word before them
+            ulong* branch = ForgeArrays.Place(array, 17);
+            Assert.Equal((nint)(array + 1 + (17 * 4)), (nint)branch);
+            ulong* right = branch + 2;
+            int root = ForgeRoots.Hold(right);
+            try
             {
-                Sweeper.Collect(null);
-                Assert.Equal(42UL, leaf[1]);
-                Assert.Equal("held by an interior reference", ForgeStrings.Span((ulong*)leaf[2]).ToString());
-                Assert.True(ForgeProperties.Get(leaf, "extra", out ulong extra));
-                Assert.Equal("also held", ForgeStrings.Span((ulong*)extra).ToString());
-                Assert.Equal(40UL, array[1]);
+                right[1] = 42;
+                right[2] = (ulong)ForgeStrings.Make(null, "held by an interior reference");
+                for (int i = 0; i < 4; i++)
+                {
+                    Sweeper.Collect(null);
+                    Assert.Equal(42UL, right[1]);
+                    Assert.Equal("held by an interior reference", ForgeStrings.Span((ulong*)right[2]).ToString());
+                    Assert.Equal((ulong)length, array[1]);
+                }
             }
-        }
-        finally
-        {
-            ForgeRoots.Release(root);
-            Sweeper.Collect(null);
-            Sweeper.Collect(null);
+            finally
+            {
+                ForgeRoots.Release(root);
+                Sweeper.Collect(null);
+                Sweeper.Collect(null);
+            }
         }
     }
 
     [Fact]
-    public unsafe void AClassAndItsNestedStructsShareOneAllocation()
+    public unsafe void AClassHoldsTheValuesOfItsStructsInItsOwnWords()
     {
-        using ASLScript script = ASLScript.Forge(Types, new ASLOptions { FileName = "nested.asl" });
+        using ASLScript script = ASLScript.Forge(Types + "class After extends Holder { public last: int; }", new ASLOptions { FileName = "nested.asl" });
         using ForgeGate.Hold gate = ForgeGate.Enter();
-        TypeSymbol type = script.Compilation.FindType("Holder")!;
+        TypeSymbol type = script.Compilation.FindType("After")!;
         long before = ForgeStats.Allocations;
-        ulong* holder = ForgeStructs.Make(null, type);
+        ulong* after = ForgeStructs.Make(null, type);
         Assert.Equal(1, ForgeStats.Allocations - before);
-        var branch = (ulong*)holder[1];
-        var left = (ulong*)branch[1];
-        var right = (ulong*)branch[2];
-        Assert.Equal((ulong)holder, branch[-1]);
-        Assert.Equal((ulong)holder, left[-1]);
-        Assert.Equal((ulong)holder, right[-1]);
-        Assert.True(holder < branch && branch < left && left < right);
+
+        // The header, the two leaves of two values each, and the field of the class that derives from it
+        ForgeTypeInfo info = ForgeTypes.Infos[ForgeTypes.Id(type)];
+        Assert.Equal(5 * sizeof(ulong), info.Bytes);
+        Assert.Equal([2, 4], new ReadOnlySpan<int>(info.ReferenceWords, info.ReferenceCount).ToArray());
+        Assert.Equal(0, info.Plan->NestedCount);
+        for (int word = 1; word <= 5; word++) Assert.Equal(0UL, after[word]);
+    }
+
+    // As C# lays them out: in order, each where a multiple of its own size is, and the whole a multiple of the largest
+    [Theory]
+    [InlineData("Vec", 12, new[] { 0, 4, 8 })]
+    [InlineData("Flags", 3, new[] { 0, 1, 2 })]
+    [InlineData("Mixed", 32, new[] { 0, 4, 8, 16, 24 })]
+    [InlineData("Outer", 20, new[] { 0, 1, 4, 16 })]
+    [InlineData("Owner", 32, new[] { 0, 8, 24 })]
+    public void AStructsValuesTakeWhatTheirTypesDo(string name, int bytes, int[] offsets)
+    {
+        using ASLScript script = ASLScript.Forge("""
+            struct Vec { x: float; y: float; z: float; }
+            struct Flags { a: bool; b: byte; c: bool; }
+            struct Mixed { on: bool; count: int; wide: double; text: string; last: byte; }
+            struct Outer { on: bool; flags: Flags; at: Vec; mark: char; }
+            class Owner { on: bool; at: Vec; count: int; }
+            """, new ASLOptions { FileName = "layout.asl" });
+        using ForgeGate.Hold gate = ForgeGate.Enter();
+        RuntimeLayout layout = RuntimeLayout.Of(script.Compilation.FindType(name)!);
+        Assert.Equal(bytes, layout.Bytes);
+        Assert.Equal(offsets, layout.Places.Select(place => ForgeCells.OffsetOf(place) - sizeof(ulong)));
+    }
+
+    // Of a generic type a field's struct may be one kind or another: those stay objects of their own inside their owner
+    [Fact]
+    public unsafe void AGenericStructStaysAnObjectInItsOwner()
+    {
+        using ASLScript script = ASLScript.Forge("""
+            struct Leaf { public number: int; public text: string; }
+            struct Pair<T> { public first: T; public second: T; }
+            class Holder { public pair: Pair<Leaf>; public own: Leaf; }
+            function work(): string
+            {
+                const holder = new Holder();
+                holder.pair.second.number = 3;
+                holder.own = holder.pair.second;
+                holder.own.text = "own";
+                const cells = new Pair<Leaf>[3];
+                cells[1] = holder.pair;
+                cells[1].second.number++;
+                return $"{holder.pair.second.number}|{cells[1].second.number}|{cells[2].second.number}|{holder.own.number}{holder.own.text}";
+            }
+            """, new ASLOptions { FileName = "generic.asl" });
+        Sweeper.ForcedThreshold = 512;
+        try { Assert.Equal("3|4|0|3own", script.Call("work")); }
+        finally { Sweeper.ForcedThreshold = null; }
     }
 }

@@ -1,0 +1,75 @@
+<Project>
+  <!--
+    The scripts a .NET app ships, compiled into it. The app's project imports this file (beside its reference to ASL.csproj)
+    and says what it ships:
+
+      <PropertyGroup>
+        <ASLShipped>$(MSBuildProjectDirectory)/scripts/Main.asl</ASLShipped>
+      </PropertyGroup>
+      <Import Project="asl/csharp/Build/ASL.AOT.targets" />
+
+    A publish writes those scripts' functions as C# and builds it in, for the one platform and processor being published;
+    they run compiled with nothing to call. Other builds run bytecode, so a script can be changed while the app runs. What
+    is loaded at run time is bytecode always.
+
+    ASLShipped           a program asl-run reads: a file, or a folder of one with its modules.
+    ASLGenerator         for an app that makes its scripts in a way of its own (options, host types, several programs): a
+                         console project that makes them and writes ForgeAOT.Generate's text to its last argument.
+    ASLGeneratorArguments  what it is run with, before that file.
+    ASLInput             items: the files that, changed, have it written again.
+    ASLShippedCode       Compiled (the default) or Bytecode, on every platform; ASLShippedCodeWindows, -Linux, -MacOS,
+                         -Android and -IOS for one of them.
+    ASLCompile           true or false: this build, whatever the above say.
+  -->
+  <PropertyGroup>
+    <ASLPlatform Condition=" $(RuntimeIdentifier.StartsWith('win')) ">Windows</ASLPlatform>
+    <ASLPlatform Condition=" $(RuntimeIdentifier.StartsWith('linux')) ">Linux</ASLPlatform>
+    <ASLPlatform Condition=" $(RuntimeIdentifier.StartsWith('osx')) ">MacOS</ASLPlatform>
+    <ASLPlatform Condition=" $(RuntimeIdentifier.StartsWith('android')) or $(RuntimeIdentifier.StartsWith('linux-bionic')) ">Android</ASLPlatform>
+    <ASLPlatform Condition=" $(RuntimeIdentifier.StartsWith('ios')) ">IOS</ASLPlatform>
+
+    <ASLShippedCode Condition=" '$(ASLPlatform)' == 'Windows' and '$(ASLShippedCodeWindows)' != '' ">$(ASLShippedCodeWindows)</ASLShippedCode>
+    <ASLShippedCode Condition=" '$(ASLPlatform)' == 'Linux' and '$(ASLShippedCodeLinux)' != '' ">$(ASLShippedCodeLinux)</ASLShippedCode>
+    <ASLShippedCode Condition=" '$(ASLPlatform)' == 'MacOS' and '$(ASLShippedCodeMacOS)' != '' ">$(ASLShippedCodeMacOS)</ASLShippedCode>
+    <ASLShippedCode Condition=" '$(ASLPlatform)' == 'Android' and '$(ASLShippedCodeAndroid)' != '' ">$(ASLShippedCodeAndroid)</ASLShippedCode>
+    <ASLShippedCode Condition=" '$(ASLPlatform)' == 'IOS' and '$(ASLShippedCodeIOS)' != '' ">$(ASLShippedCodeIOS)</ASLShippedCode>
+    <ASLShippedCode Condition=" '$(ASLShippedCode)' == '' ">Compiled</ASLShippedCode>
+
+    <ASLCompile Condition=" '$(ASLCompile)' == '' and '$(_IsPublishing)' == 'true' and '$(ASLShippedCode)' == 'Compiled' ">true</ASLCompile>
+    <AllowUnsafeBlocks Condition=" '$(ASLCompile)' == 'true' ">true</AllowUnsafeBlocks>
+    <!-- On computers the app's assemblies are made native too, or the first use of each function would wait for the JIT. iOS is
+         native by itself (NativeAOT), and Android's .NET has no such step -->
+    <PublishReadyToRun Condition=" '$(PublishReadyToRun)' == '' and '$(ASLCompile)' == 'true' and '$(PublishAot)' != 'true' and ('$(ASLPlatform)' == 'Windows' or '$(ASLPlatform)' == 'Linux' or '$(ASLPlatform)' == 'MacOS') ">true</PublishReadyToRun>
+
+    <ASLSource>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</ASLSource>
+    <ASLGeneratorArguments Condition=" '$(ASLGenerator)' == '' ">&quot;$(ASLShipped)&quot; --aot</ASLGeneratorArguments>
+    <ASLGenerator Condition=" '$(ASLGenerator)' == '' ">$(ASLSource)/Tools/asl-run/asl-run.csproj</ASLGenerator>
+  </PropertyGroup>
+
+  <Target Name="CompileShippedASL" Condition=" '$(ASLCompile)' == 'true' " BeforeTargets="BeforeCompile;CoreCompile" DependsOnTargets="FindShippedASL;WriteShippedASL">
+    <ItemGroup>
+      <Compile Include="$(ASLCompiledFile)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="FindShippedASL">
+    <Error Condition=" !Exists('$(ASLGenerator)') " Text="ASLGenerator: no project $(ASLGenerator)" />
+    <PropertyGroup>
+      <ASLCompiledFile>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)ASLCompiled.g.cs', '$(MSBuildProjectDirectory)'))</ASLCompiledFile>
+      <!-- Where the generator is built: a folder of its own, for in ASL's it would replace what this build restored there -->
+      <ASLGeneratorOutput>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)asl-generator', '$(MSBuildProjectDirectory)'))</ASLGeneratorOutput>
+      <ASLGeneratorName>$([System.IO.Path]::GetFileNameWithoutExtension('$(ASLGenerator)'))</ASLGeneratorName>
+    </PropertyGroup>
+    <ItemGroup>
+      <ASLInput Include="$(ASLSource)/**/*.cs;$(ASLSource)/Library/**/*.asl" Exclude="$(ASLSource)/**/bin/**;$(ASLSource)/**/obj/**;$(ASLSource)/Tests/**;$(ASLSource)/Tools/**" />
+      <ASLInput Include="$([System.IO.Path]::GetDirectoryName('$(ASLGenerator)'))/*.cs;$(ASLGenerator)" />
+      <ASLInput Condition=" '$(ASLShipped)' != '' and Exists('$(ASLShipped)') and !$(ASLShipped.EndsWith('.asl')) " Include="$(ASLShipped)/**/*.asl" />
+      <ASLInput Condition=" $(ASLShipped.EndsWith('.asl')) " Include="$(ASLShipped)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="WriteShippedASL" Inputs="@(ASLInput)" Outputs="$(ASLCompiledFile)">
+    <Exec Command="dotnet build &quot;$(ASLGenerator)&quot; -c Release --artifacts-path &quot;$(ASLGeneratorOutput)&quot; -v quiet -nologo" StandardOutputImportance="low" />
+    <Exec Command="dotnet &quot;$(ASLGeneratorOutput)/bin/$(ASLGeneratorName)/release/$(ASLGeneratorName).dll&quot; $(ASLGeneratorArguments) &quot;$(ASLCompiledFile)&quot;" StandardOutputImportance="high" />
+  </Target>
+</Project>

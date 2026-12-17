@@ -31,6 +31,7 @@ impl ForgeLibrary {
 
     // step(state: double[], now: double): bool — one frame at `now` (ms); the position in state[13], and whether
     // the spring has come to rest (or overshot, when clamping)
+    #[inline(never)]
     unsafe fn spring_step(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let array = Self::r#ref(f, (*ip).b);
         if array.is_null() || (*array.add(1) as i64) < 14 {

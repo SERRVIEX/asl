@@ -1,5 +1,6 @@
 pub mod bytecode_builder;
 pub mod bytecode_generator;
+pub mod bytecode_generator_arguments;
 pub mod bytecode_generator_async;
 pub mod bytecode_generator_calls;
 pub mod bytecode_generator_dynamic;

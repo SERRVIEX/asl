@@ -8,11 +8,13 @@ use std::rc::Rc;
 
 use crate::bytecode::bytecode_type::{BytecodeType, BytecodeTypeKind};
 use crate::bytecode::layout::Layout;
+use crate::forge::forge_cells::ForgeCells;
 use crate::forge::forge_arrays::ForgeArrays;
 use crate::forge::forge_casts::ForgeCasts;
 use crate::forge::forge_foreign::ForgeForeign;
 use crate::forge::forge_instance::ForgeInstance;
 use crate::forge::forge_roots::ForgeReference;
+use crate::forge::forge_runtime::ForgeStack;
 use crate::forge::forge_script::ForgeScript;
 use crate::forge::forge_strings::{ForgeStrings, ForgeTemporaries};
 use crate::forge::forge_structs::ForgeStructs;
@@ -97,7 +99,7 @@ impl ForgeValues {
         if kind == Sweeper::KIND_OBJECT && id > 0 {
             let struct_type = ForgeTypes::type_of(id);
             if struct_type.aggregate_kind() == AggregateKind::Struct {
-                *value = Value::r#ref(Some(Rc::new(Self::copy_out(block, &struct_type, owner))));
+                *value = Self::struct_of(block, &struct_type, owner);
                 return true;
             }
         }
@@ -126,7 +128,7 @@ impl ForgeValues {
         }
 
         if let Some(array) = object.downcast::<ScriptArray>() {
-            return Self::made_script_array(f, array);
+            return Self::made_script_array(f, array, r#type.and_then(|t| t.as_array()).map(|a| a.element()).as_ref());
         }
 
         if let Some(instance) = object.downcast::<ScriptInstance>() {
@@ -221,7 +223,13 @@ impl ForgeValues {
         };
 
         if passes {
-            return Self::word_of(f, value, Some(r#type));
+            // A struct's words are read as its class says: nothing else may be given for one
+            let word = Self::word_of(f, value, Some(r#type));
+            if Layout::struct_of(Some(r#type)).is_some_and(|given| !Self::is_of(word as *mut u64, &given)) {
+                Self::mismatch(value, r#type, name);
+            }
+
+            return word;
         }
 
         let any: &dyn Any = &**given;
@@ -385,6 +393,16 @@ impl ForgeValues {
         }
     }
 
+    /// Whether a block is an object of exactly this class (a struct made from a generic one, of that generic).
+    pub(crate) unsafe fn is_of(block: *mut u64, r#type: &TypeSymbol) -> bool {
+        if block.is_null() || Sweeper::kind_of(*block) != Sweeper::KIND_OBJECT || *block as i32 <= 0 {
+            return false;
+        }
+
+        let made = ForgeTypes::type_of(*block as i32);
+        TypeSymbol::ptr_eq(&made, r#type) || made.instantiated_from().is_some_and(|generic| TypeSymbol::ptr_eq(&generic, r#type))
+    }
+
     // An array item checked as its element, in the host type the made array keeps it as
     unsafe fn element(item: Option<&HostObject>, element: &ASLType, name: &str) -> Option<HostObject> {
         let any: Option<&dyn Any> = item.map(|i| &**i as &dyn Any);
@@ -495,6 +513,16 @@ impl ForgeValues {
         }
 
         let length = *block.add(1) as usize;
+        if *block & Sweeper::ARRAY_OF_STRUCTS != 0 {
+            // Each a copy of its own, the array held by the host's call meanwhile
+            ForgeTemporaries::hold(block);
+            let structs: Vec<Option<HostObject>> = (0..length as i64)
+                .map(|i| Self::object_of_reference(ForgeStructs::read_element(ForgeStack::calling(), block, i), script))
+                .collect();
+            ForgeTemporaries::release(1);
+            return Some(Rc::new(structs));
+        }
+
         let size = (*block & 0xFF) as i32;
         let references = (*block & Sweeper::ARRAY_OF_REFERENCES) != 0;
         if references {
@@ -575,7 +603,7 @@ impl ForgeValues {
         let struct_element = if references { Layout::struct_of(Some(&actual)) } else { None };
         let made = match &struct_element {
             None => Sweeper::allocate(f, 2 + ((length * size as i64) + 7) / 8, Sweeper::header(Sweeper::KIND_ARRAY, info)),
-            Some(struct_element) => ForgeStructs::make_array(f, length, info, struct_element),
+            Some(struct_element) => ForgeStructs::make_array(f, length, info, ForgeTypes::id(struct_element)),
         };
         *made.add(1) = length as u64;
         let data = made.add(2) as *mut u8;
@@ -606,10 +634,18 @@ impl ForgeValues {
         ForgeTemporaries::hold(made);
         for (i, item) in items.iter().enumerate() {
             let word = Self::word_of(f, item.as_ref(), element);
-            if struct_element.is_some() && word != 0 {
-                ForgeStructs::copy_deep(*made.add(2 + i) as *mut u64, word as *mut u64);
-            } else if struct_element.is_none() {
+            let Some(struct_element) = &struct_element else {
                 *made.add(2 + i) = word;
+                continue;
+            };
+
+            if word != 0 {
+                if !Self::is_of(word as *mut u64, struct_element) {
+                    ForgeTemporaries::release(1);
+                    Self::mismatch(item.as_ref(), &actual, &format!("[{i}]"));
+                }
+
+                ForgeStructs::write_element(f, made, i as i64, word as *mut u64);
             }
         }
 
@@ -621,6 +657,17 @@ impl ForgeValues {
     unsafe fn try_array(block: *mut u64, value: &mut Value, owner: i32) -> bool {
         *value = Value::null();
         let length = *block.add(1) as i32;
+        if *block & Sweeper::ARRAY_OF_STRUCTS != 0 {
+            let held = ForgeTypes::type_of(ForgeArrays::struct_of(*block));
+            let structs = ScriptArray::new(length, FieldShape::full());
+            for i in 0..length {
+                structs.write(i, Self::struct_of(ForgeArrays::place(block, i as i64), &held, owner));
+            }
+
+            *value = Value::r#ref(Some(Rc::new(structs)));
+            return true;
+        }
+
         let references = (*block & Sweeper::ARRAY_OF_REFERENCES) != 0;
         let size = (*block & 0xFF) as i32;
         let array = ScriptArray::new(length, if references { FieldShape::full() } else { FieldShape::new(size, false).with_is_number(true) });
@@ -650,8 +697,22 @@ impl ForgeValues {
         true
     }
 
-    // A host function's array as a Forge array
-    unsafe fn made_script_array(f: *mut u64, array: &ScriptArray) -> *mut u64 {
+    // A host function's array as a Forge array, of structs when it is declared to give those
+    unsafe fn made_script_array(f: *mut u64, array: &ScriptArray, declared: Option<&ASLType>) -> *mut u64 {
+        if let Some(held) = Layout::struct_of(declared) {
+            let structs = ForgeStructs::make_array(f, array.length() as i64, ForgeArrays::info(declared.unwrap()), ForgeTypes::id(&held));
+            ForgeTemporaries::hold(structs);
+            for i in 0..array.length() {
+                let one = Self::made(f, &array.read(i), None);
+                if Self::is_of(one, &held) {
+                    ForgeStructs::write_element(f, structs, i as i64, one);
+                }
+            }
+
+            ForgeTemporaries::release(1);
+            return structs;
+        }
+
         let references = array.holds_references();
         let size = if references { 8 } else { array.shape().width };
         let info = ForgeArrays::info(if references {
@@ -701,12 +762,24 @@ impl ForgeValues {
         made
     }
 
+    /// A struct as a host function's value: a copy.
+    pub(crate) unsafe fn struct_of(block: *mut u64, r#type: &TypeSymbol, owner: i32) -> Value {
+        Value::r#ref(Some(Rc::new(Self::copy_out(block, r#type, owner))))
+    }
+
     // A struct copied out to the host: its fields, a nested struct copied with it
     unsafe fn copy_out(block: *mut u64, r#type: &TypeSymbol, owner: i32) -> ScriptInstance {
         let layout = RuntimeLayout::of(r#type);
         let instance = ScriptInstance::new(Some(r#type.clone()), layout.shapes().clone());
         for i in 0..layout.shapes().len() {
-            let word = *block.add(1 + i);
+            let place = layout.places()[i];
+            if layout.inline()[i] {
+                let nested = layout.struct_fields()[i].as_ref().expect("an inline struct's class");
+                instance.write(i as i32, Self::struct_of(ForgeCells::inside(block, place), nested, owner));
+                continue;
+            }
+
+            let word = ForgeCells::read(block, place);
             if layout.references()[i] || layout.struct_fields()[i].is_some() {
                 let mut field = Value::null();
                 Self::try_value(word as *mut u64, &mut field, owner);
@@ -732,23 +805,20 @@ impl ForgeValues {
     unsafe fn copy_in_fields(f: *mut u64, made: *mut u64, instance: &ScriptInstance, r#type: &TypeSymbol) {
         let layout = RuntimeLayout::of(r#type);
         let count = layout.shapes().len();
-        let mut i = 0;
-        while i < count && (i as i32) < instance.field_count() {
+        for i in 0..count.min(instance.field_count() as usize) {
             let field = instance.read(i as i32);
+            let place = layout.places()[i];
             if let Some(nested) = &layout.struct_fields()[i] {
                 if let Some(child) = field.object().and_then(|o| o.downcast::<ScriptInstance>()) {
-                    Self::copy_in_fields(f, *made.add(1 + i) as *mut u64, child, nested);
-                    i += 1;
-                    continue;
+                    let inside = if layout.inline()[i] { ForgeCells::inside(made, place) } else { ForgeCells::read(made, place) as *mut u64 };
+                    Self::copy_in_fields(f, inside, child, nested);
                 }
+
+                continue;
             }
 
-            *made.add(1 + i) = if layout.references()[i] || layout.struct_fields()[i].is_some() {
-                Self::made(f, &field, None) as u64
-            } else {
-                field.bits() as u64
-            };
-            i += 1;
+            let word = if layout.references()[i] { Self::made(f, &field, None) as u64 } else { field.bits() as u64 };
+            ForgeCells::write(made, place, word);
         }
     }
 

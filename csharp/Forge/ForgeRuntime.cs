@@ -3,6 +3,7 @@ using System;
 
 namespace ASL.Forge;
 
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 
 /// <summary>What a call needs to know about the function it calls: its code and the shape of its frame.</summary>
@@ -10,8 +11,9 @@ using System.Runtime.InteropServices;
 /// Native memory, made before the function's body is lowered, so a function that calls itself (or one
 /// that calls back into it) can point at it while it is still being filled in.
 /// </remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct ForgeCallee
+public unsafe struct ForgeCallee
 {
     public const int ReturnsNothing = 0;
     public const int ReturnsNumber = 1;
@@ -26,6 +28,10 @@ internal unsafe struct ForgeCallee
     public int Locals;
     public int ConstantsAt;
     public int ConstantCount;
+
+    /// <summary>The frame words that only ever hold a float, one after another.</summary>
+    public int FloatsAt;
+    public int Floats;
 
     /// <summary>The frame words that hold references: what the collector follows, and what a call clears
     /// first (past the parameters) so it never follows what an earlier frame left there.</summary>
@@ -42,9 +48,16 @@ internal unsafe struct ForgeCallee
     /// <summary>What it gives back: nothing, a number, a real or a reference (the Returns constants).</summary>
     public int Returns;
 
+    /// <summary>The class of the plain struct it gives back, whose pointer alone does not say it; 0 for anything else.</summary>
+    public int ReturnsStruct;
+
     /// <summary>Its code compiled ahead of time to host code (<see cref="ForgeCompiled"/>), run in place of the
     /// instructions when set; given the instructions and the frame.</summary>
     public delegate*<ForgeInstruction*, ulong*, void> Compiled;
+
+    /// <summary>The same code with its arguments and result passed as a host method's are (<see cref="ForgeCompiled"/>),
+    /// what compiled code calls: <c>delegate*&lt;ForgeContext*, ForgeCallee*, ulong*, long..., long&gt;</c>, or null.</summary>
+    public void* Direct;
 
     /// <summary>The script (owner, ForgeLimits) whose module this function was lowered in: what it
     /// allocates counts against that one.</summary>
@@ -53,8 +66,9 @@ internal unsafe struct ForgeCallee
 
 /// <summary>One call: whom it calls, where the caller's frame ends, and which words are the arguments.</summary>
 /// <remarks>The argument word numbers follow the header in the same block (<see cref="Arguments"/>).</remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct ForgeCallSite
+public unsafe struct ForgeCallSite
 {
     /// <summary>The callee of a direct call; null for a virtual one, which looks it up in <see cref="Targets"/>.</summary>
     public ForgeCallee* Callee;
@@ -74,8 +88,9 @@ internal unsafe struct ForgeCallSite
 /// <summary>What every frame of one run shares: where the stack ends, and how deep the calls are.</summary>
 /// <remarks>Reached through frame word 2, which each call copies from its caller's: a load, where a thread
 /// static is a call into the runtime on some platforms.</remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct ForgeContext
+public unsafe struct ForgeContext
 {
     public ulong* End;
     public int Depth;
@@ -92,6 +107,13 @@ internal unsafe struct ForgeContext
     /// <summary>The process's total garbage-collector pause (TimeSpan ticks) when the deadline was last set or
     /// moved: a pause since then is the runtime's, not the script's (ForgeLimits.Look).</summary>
     public long GcPause;
+
+    /// <summary>What a function compiled code called threw, until its caller takes it: null when it returned.</summary>
+    public ulong* Threw;
+
+    /// <summary>How far down the host's stack is known to have room for compiled code to call (ForgeCompiled): looked
+    /// at again below it.</summary>
+    public nuint RoomTo;
 }
 
 /// <summary>The stack frames live on: one native block per thread, a callee's frame right after its caller's.</summary>
@@ -99,6 +121,10 @@ internal static unsafe class ForgeStack
 {
     /// <summary>Words in a thread's stack: 8 MB.</summary>
     public const int Words = 1 << 20;
+
+    /// <summary>Words kept past <see cref="ForgeContext.End"/>, for the frame a function without one is given when it
+    /// faults.</summary>
+    public const int Spare = 1024;
 
     /// <summary>How deep calls may nest before the call is handed to the interpreter (the host's stack is
     /// also checked as calls go deeper, ForgeOps.Enter).</summary>
@@ -153,7 +179,8 @@ internal static unsafe class ForgeStack
                 // billions of ticks, a first call that runs for seconds before the clock is looked at
                 _context = (ForgeContext*)NativeMemory.AlignedAlloc((nuint)sizeof(ForgeContext), 64);
                 *_context = default;
-                _context->End = _base + Words;
+                _context->End = _base + Words - Spare;
+                _context->RoomTo = nuint.MaxValue;
             }
 
             return _base;

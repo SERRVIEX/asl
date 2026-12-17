@@ -1,5 +1,7 @@
 #nullable enable
+using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace ASL.Bytecode;
 
@@ -232,79 +234,88 @@ public sealed partial class BytecodeGenerator
     // A call on an `any` worked out when it runs (DynamicCall, DynamicInvoke): the value, then its arguments as an any[]
     private BytecodeOperand GenerateDynamicOp(Op op, BoundExpression value, BoundExpression arguments, string name, Span span)
     {
-        BytecodeOperand target = GenerateExpression(value);
-        BytecodeOperand given = GenerateExpression(arguments);
-        if (!_builder.Live)
+        // What a method called on a struct read out of a place (`data.pos.reset()`) changes is changed there
+        Action? back = null;
+        BytecodeOperand target = op == Op.DynamicCall ? GenerateDynamicPlace(value, out back) : GenerateExpression(value);
+        BytecodeOperand result = EmitDynamic(op, name, span, 0, target, GenerateExpression(arguments));
+        back?.Invoke();
+        return result;
+    }
+
+    // A member of an `any`, read (value null) or written
+    private BytecodeOperand GenerateDynamic(BoundDynamicMember member, BoundExpression? value)
+    {
+        if (value is null) return EmitDynamic(Op.DynamicGet, member.Name, member.Span, 0, GenerateExpression(member.Target));
+        BytecodeOperand target = GenerateDynamicPlace(member.Target, out Action? back);
+        BytecodeOperand written = GenerateExpression(value);
+        EmitDynamic(Op.DynamicSet, member.Name, member.Span, 0, target, written);
+        back?.Invoke();
+        return _builder.Live ? written : default;
+    }
+
+    private BytecodeOperand GenerateDynamicIndex(BoundDynamicIndex index, BoundExpression? value)
+    {
+        Action? back = null;
+        BytecodeOperand target = value is null ? GenerateExpression(index.Target) : GenerateDynamicPlace(index.Target, out back);
+        BytecodeOperand position = GenerateExpression(index.Index);
+        if (value is null) return EmitDynamic(Op.DynamicIndexGet, null, index.Span, 0, target, position);
+        BytecodeOperand written = GenerateExpression(value);
+        EmitDynamic(Op.DynamicIndexSet, null, index.Span, 0, target, position, written);
+        back?.Invoke();
+        return _builder.Live ? written : default;
+    }
+
+    // What something of an `any` is about to be written in. One read out of another `any` may be a copy of a struct there:
+    // back puts it where it came from, once it is written
+    private BytecodeOperand GenerateDynamicPlace(BoundExpression value, out Action? back)
+    {
+        back = null;
+        if (value is BoundDynamicMember member)
         {
-            return default;
+            BytecodeOperand owner = GenerateDynamicPlace(member.Target, out Action? outer);
+            BytecodeOperand read = EmitDynamic(Op.DynamicGet, member.Name, member.Span, 0, owner);
+            back = () =>
+            {
+                EmitDynamic(Op.DynamicSet, member.Name, member.Span, 1, owner, read);
+                outer?.Invoke();
+            };
+            return read;
         }
 
+        if (value is BoundDynamicIndex index)
+        {
+            BytecodeOperand owner = GenerateDynamicPlace(index.Target, out Action? outer);
+            BytecodeOperand position = GenerateExpression(index.Index);
+            BytecodeOperand read = EmitDynamic(Op.DynamicIndexGet, null, index.Span, 0, owner, position);
+            back = () =>
+            {
+                EmitDynamic(Op.DynamicIndexSet, null, index.Span, 1, owner, position, read);
+                outer?.Invoke();
+            };
+            return read;
+        }
+
+        return GenerateExpression(value);
+    }
+
+    private BytecodeOperand EmitDynamic(Op op, string? name, Span span, long constant, params BytecodeOperand[] operands)
+    {
+        if (!_builder.Live) return default;
+        bool writes = op is Op.DynamicSet or Op.DynamicIndexSet;
         var instruction = new BytecodeInstruction
         {
             Op = op,
             Unwind = _builder.CurrentUnwind,
             Type = BytecodeType.Pointer,
             SiteTarget = name,
+            IntConstant = constant,
             Span = span,
-            Result = _builder.Function!.NextRegister(),
+            Result = writes ? BytecodeInstruction.NoResult : _builder.Function!.NextRegister(),
         };
 
-        instruction.Operands.Add(target);
-        instruction.Operands.Add(given);
+        instruction.Operands.AddRange(operands);
         _builder.Block!.Instructions.Add(instruction);
-        return BytecodeOperand.Register(instruction.Result);
-    }
-
-    // A member of an `any`, read (value null) or written
-    private BytecodeOperand GenerateDynamic(BoundDynamicMember member, BoundExpression? value)
-    {
-        BytecodeOperand target = GenerateExpression(member.Target);
-        BytecodeOperand written = value is null ? default : GenerateExpression(value);
-        if (!_builder.Live)
-        {
-            return default;
-        }
-
-        var instruction = new BytecodeInstruction
-        {
-            Op = value is null ? Op.DynamicGet : Op.DynamicSet,
-            Unwind = _builder.CurrentUnwind,
-            Type = BytecodeType.Pointer,
-            SiteTarget = member.Name,
-            Span = member.Span,
-            Result = value is null ? _builder.Function!.NextRegister() : BytecodeInstruction.NoResult,
-        };
-
-        instruction.Operands.Add(target);
-        if (value is not null) instruction.Operands.Add(written);
-        _builder.Block!.Instructions.Add(instruction);
-        return value is null ? BytecodeOperand.Register(instruction.Result) : written;
-    }
-
-    private BytecodeOperand GenerateDynamicIndex(BoundDynamicIndex index, BoundExpression? value)
-    {
-        BytecodeOperand target = GenerateExpression(index.Target);
-        BytecodeOperand position = GenerateExpression(index.Index);
-        BytecodeOperand written = value is null ? default : GenerateExpression(value);
-        if (!_builder.Live)
-        {
-            return default;
-        }
-
-        var instruction = new BytecodeInstruction
-        {
-            Op = value is null ? Op.DynamicIndexGet : Op.DynamicIndexSet,
-            Unwind = _builder.CurrentUnwind,
-            Type = BytecodeType.Pointer,
-            Span = index.Span,
-            Result = value is null ? _builder.Function!.NextRegister() : BytecodeInstruction.NoResult,
-        };
-
-        instruction.Operands.Add(target);
-        instruction.Operands.Add(position);
-        if (value is not null) instruction.Operands.Add(written);
-        _builder.Block!.Instructions.Add(instruction);
-        return value is null ? BytecodeOperand.Register(instruction.Result) : written;
+        return writes ? default : BytecodeOperand.Register(instruction.Result);
     }
 
     private BytecodeOperand GenerateDynamicBinary(BoundDynamicBinary binary)
@@ -485,17 +496,10 @@ public sealed partial class BytecodeGenerator
 
         // An initialiser is a store per element. No shortcut: the values are expressions, and one of
         // them may be a call.
-        BytecodeType elementType = TypeOf(creation.ElementType);
         for (int i = 0; i < creation.Elements.Count; i++)
         {
             BytecodeOperand value = GenerateExpression(creation.Elements[i]);
-            _builder.EmitVoid(
-                Op.ArrayStore,
-                elementType,
-                null,
-                array,
-                _builder.ConstInt(i, BytecodeType.Int),
-                value);
+            _builder.StoreTo(Place.OfElement(array, _builder.ConstInt(i, BytecodeType.Int)), value, creation.ElementType);
         }
 
         return array;
@@ -526,6 +530,11 @@ public sealed partial class BytecodeGenerator
         BoundFieldAccess access => PlaceOfField(access),
         BoundPropertyAccess access => PlaceOfProperty(access),
         BoundElementAccess access => PlaceOfElement(access),
+
+        // A struct's method assigns `self` whole: where the struct is, or the copy a closure holds
+        BoundSelf => Place.OfSlot(_capturedSelf is { } field
+            ? _builder.EmitSymbol(Op.FieldAddr, BytecodeType.Pointer, field, BytecodeOperand.Parameter(0))
+            : BytecodeOperand.Parameter(0)),
         _ => default,
     };
 
@@ -567,7 +576,7 @@ public sealed partial class BytecodeGenerator
     {
         BytecodeOperand receiver = GenerateExpression(access.Target);
         BytecodeOperand index =
-            access.Indices.Count == 0 ? default : GenerateExpression(access.Indices[0]);
+            access.Indices.Count == 0 ? default : GenerateArgument(access.Indices[0], access.Indices.Skip(1));
 
         if (access.Indexer is null)
         {

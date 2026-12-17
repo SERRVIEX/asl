@@ -78,27 +78,44 @@ public static unsafe class ForgeCompiler
         // Locals that only ever hold their parameter: read straight from the parameter's word, no copy
         private readonly Dictionary<int, int> _parameterSlots = [];
 
-        // Struct locals kept in the frame rather than on the heap: by slot, where their block starts, how
-        // many fields, their class, and whether anything takes their address (rather than only reading
-        // and writing their fields)
-        private readonly Dictionary<int, (int Base, int Fields, TypeSymbol Type, bool Addressed)> _frameStructs = [];
+        // Structs kept in the frame rather than on the heap: a local (by its slot) or one just made (by its register,
+        // complemented), where its block starts, its class, and whether anything takes its address (rather than only
+        // reading, writing and copying its words)
+        private readonly Dictionary<int, (int Base, TypeSymbol Type, bool Addressed)> _frameStructs = [];
 
-        // Registers holding a call's struct result
-        private readonly HashSet<int> _structResults = [];
+        // Registers that are a kept struct or one inside it (read into the register whole): which, how many words into it its
+        // pointer is, and of what class; and those that are an address in one: of a word, or of a struct (its class), where
+        // that is again its pointer
+        private readonly Dictionary<int, (int Key, int Offset, TypeSymbol Type)> _parts = [];
+        private readonly Dictionary<int, (int Key, int Word, TypeSymbol? Struct)> _partAddresses = [];
 
-        // The registers a struct's `new` (its zero value) is made in only to be copied into a struct kept in the
-        // frame: nothing is made, the kept one's fields are zeroed. By register, the slot it is copied into
-        private readonly Dictionary<int, int> _zeroNews = [];
+        // Registers that are a word of a kept struct, read or worked out where it is: nothing is copied out of it or into it
+        private readonly Dictionary<int, int> _inPlace = [];
 
-        // Registers a kept struct was read into whole (its address), by register: its slot
-        private readonly Dictionary<int, int> _loadedStructs = [];
+        // Registers that are a struct in an object's own words: the word that holds the object, how far into it, and the field
+        // of the object that was asked for (what a null object is told by). The fields are read and written from the
+        // object; only one used as a struct (_whole) is worked out
+        private readonly Dictionary<int, (int Word, int Offset, FieldSymbol? First)> _insides = [];
+        private readonly HashSet<int> _whole = [];
+
+        // Every struct local that may be kept, by slot, with its class
+        private readonly Dictionary<int, TypeSymbol> _localStructs = [];
+
+        // The struct each register holds (or is the address of, for a static declared a type parameter: _openStatics)
+        private readonly Dictionary<int, TypeSymbol> _registerStructs = [];
+        private readonly HashSet<int> _openStatics = [];
+
+        // A word for the address of where a struct goes, when one instruction is both; -1 when none is
+        private int _scratch = -1;
+        private BytecodeInstruction? _following;
+        private int _at;
         private readonly Dictionary<ulong, int> _constantIndex = [];
         private readonly List<ulong> _constants = [];
         private ForgeStringJoins? _joins;
         private int _slotsAt;
         private int[] _slotWords = [];
         private int _registersAt;
-        private int[] _registerWords = [];
+        private ForgeRegisterWords _registers;
         private int _constantsAt;
 
         // How many constants there were when the instruction being lowered began: one its own operands
@@ -168,13 +185,15 @@ public static unsafe class ForgeCompiler
             _slotsAt = ForgeStack.FirstParameter + function.ParameterTypes.Count;
             slots = AllocateSlots(slots, out bool hasConcat);
             if (hasConcat) _joins = new ForgeStringJoins(function);
+            CountReads();
             int blocks = FindFrameStructs(_slotsAt + slots);
             _registersAt = _slotsAt + slots + blocks;
 
-            CountReads();
-            _registerWords = ForgeRegisters.Allocate(function, _registerTypes, out int registerWords, _joins);
-            _constantsAt = _registersAt + registerWords;
+            _registers = ForgeRegisters.Allocate(function, _registerTypes, _joins);
+            _constantsAt = _registersAt + _registers.Count;
+            if (function.Blocks.Any(block => CodeOf(block).Any(StoresStruct))) _scratch = _constantsAt++;
             FindParameterSlots();
+            if (_frameStructs.Count > 0) FindInPlace();
             for (int b = 0; b < function.Blocks.Count; b++)
             {
                 BytecodeBlock block = function.Blocks[b];
@@ -188,6 +207,8 @@ public static unsafe class ForgeCompiler
                 {
                     BytecodeInstruction ip = code[i];
                     _constantsBefore = _constants.Count;
+                    _at = i;
+                    _following = i + 1 < code.Length ? code[i + 1] : null;
                     if (ip.Op != Op.Alloca && Fuse(code, i) is int used and > 0)
                     {
                         entryAllocas = false;
@@ -212,26 +233,7 @@ public static unsafe class ForgeCompiler
                                 return false;
                             }
 
-                            RuntimeLayout structLayout = RuntimeLayout.Of(structType);
-                            if (_frameStructs.TryGetValue(structSlot, out var held))
-                            {
-                                // Kept in the frame: no allocation, its fields frame words
-                                Emit(
-                                    held.Addressed ? &ForgeStructs.FrameStruct : &ForgeStructs.FrameStructLocal,
-                                    FrameSlot(structSlot),
-                                    held.Fields,
-                                    held.Base,
-                                    d: module.TypeId(structType));
-                            }
-                            else
-                            {
-                                Emit(
-                                    structLayout.HasStructFields ? &ForgeStructs.NewDeep : &ForgeOps.NewObject,
-                                    FrameSlot(structSlot),
-                                    0,
-                                    1 + structLayout.Shapes.Length,
-                                    d: module.TypeId(structType));
-                            }
+                            if (!KeepStruct(structSlot, FrameSlot(structSlot), code, i)) NewStruct(structType, FrameSlot(structSlot));
                         }
 
                         continue;
@@ -350,12 +352,12 @@ public static unsafe class ForgeCompiler
             }
 
             // The words that hold references: the parameters, locals and registers typed as one
-            // Word 1 (an exception thrown out) and the caught exception's word are references in every frame
+            // Word 1 (an exception thrown out) and the caught exception's word are references in every frame. An address is
+            // one too: it may be all that holds the object it is in (Sweeper.MarkHeld)
             var references = new SortedSet<int> { 1, ForgeStack.ExceptionWord };
             for (int i = 0; i < function.ParameterTypes.Count; i++)
             {
-                if (function.ParameterTypes[i].Kind is BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct
-                    && !_addressParameters.Contains(i))
+                if (_addressParameters.Contains(i) || function.ParameterTypes[i].Kind is BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct)
                 {
                     references.Add(ForgeStack.FirstParameter + i);
                 }
@@ -374,25 +376,20 @@ public static unsafe class ForgeCompiler
                             references.Add(FrameSlot(slot));
                         }
                     }
-                    else if (ip.HasResult && ResultType(ip).Kind == BytecodeTypeKind.Ptr)
+                    else if (ip.HasResult && (ResultType(ip).Kind == BytecodeTypeKind.Ptr || ip.Op is Op.FieldAddr or Op.StaticAddr or Op.ArrayAddr))
                     {
                         references.Add(ip.ResultIsSlot ? FrameSlot(ip.Result) : RegisterWord(ip.Result));
                     }
                 }
             }
 
-            // A struct kept in the frame: its reference fields are this frame's reference words, and so are the structs
-            // inside it (each its own object on the heap, as an object's are followed)
+            if (_scratch >= 0) references.Add(_scratch);
+
+            // A struct kept in the frame: its references, and those of the structs inside it, are this frame's reference words
             foreach (var kept in _frameStructs.Values)
             {
-                RuntimeLayout layout = RuntimeLayout.Of(kept.Type);
-                for (int k = 0; k < layout.References.Length; k++)
-                {
-                    if (layout.References[k] || layout.StructFields[k] is not null)
-                    {
-                        references.Add(kept.Base + 1 + k);
-                    }
-                }
+                ForgeStructStorage storage = ForgeStructStorage.Of(kept.Type);
+                foreach (int offset in kept.Addressed ? storage.References : storage.FrameReferences) references.Add(kept.Base + offset);
             }
 
             var referenceWords = (int*)module.Allocate(Math.Max(references.Count, 1) * sizeof(int));
@@ -417,6 +414,7 @@ public static unsafe class ForgeCompiler
                 BytecodeTypeKind.F32 or BytecodeTypeKind.F64 => ForgeCallee.ReturnsReal,
                 _ => ForgeCallee.ReturnsNumber,
             };
+            self->ReturnsStruct = PlainOf(function.ReturnType) is { } given ? module.TypeId(given) : 0;
             self->ReferenceWords = referenceWords;
             self->ReferenceCount = references.Count;
             self->ClearedReferencesFrom = clearedFrom;
@@ -424,6 +422,8 @@ public static unsafe class ForgeCompiler
             self->Constants = constants;
             self->ConstantCount = _constants.Count;
             self->ConstantsAt = _constantsAt;
+            self->FloatsAt = _registersAt + _registers.FloatsAt;
+            self->Floats = _registers.Floats;
             self->FrameWords = frameWords;
             self->Parameters = function.ParameterTypes.Count;
             self->LocalsAt = _slotsAt;
@@ -581,7 +581,7 @@ public static unsafe class ForgeCompiler
                 return false;
             }
 
-            bits = operand.Constant;
+            bits = real ? (long)RealBits(BitConverter.Int64BitsToDouble(operand.Constant)) : operand.Constant;
             handler = (delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>)carrying;
             if (_constants.Count > _constantsBefore && a1 == _constantsAt + _constants.Count - 1)
             {
@@ -600,13 +600,18 @@ public static unsafe class ForgeCompiler
             if (real)
             {
                 Pending made = _code[^1];
-                made.Instruction.Table = (long*)bits;
+                made.Instruction.Real = (ulong)bits;
                 _code[^1] = made;
             }
         }
 
         // An arithmetic or compare instruction's name in a listing: the bytecode's
         private static string NameOf(BytecodeInstruction ip) => ip.Op.ToString();
+
+        // A real's bits, not-a-number always written one way: processors make it with either sign, and a function compiled
+        // ahead of time on one (ForgeCompiled) is found on another by its constants
+        private static ulong RealBits(double real)
+            => double.IsNaN(real) ? 0x7FF8000000000000 : (ulong)BitConverter.DoubleToInt64Bits(real);
 
         private int Constant(ulong bits)
         {
@@ -626,11 +631,13 @@ public static unsafe class ForgeCompiler
             OperandKind.Register => RegisterWord(operand.Index),
             OperandKind.Parameter => ForgeStack.FirstParameter + operand.Index,
             OperandKind.Slot => SlotWord(operand.Index),
-            OperandKind.Immediate or OperandKind.ImmediateReal => Constant((ulong)operand.Constant),
+            OperandKind.Immediate => Constant((ulong)operand.Constant),
+            OperandKind.ImmediateReal => Constant(RealBits(BitConverter.Int64BitsToDouble(operand.Constant))),
             _ => -1,
         };
 
-        private int RegisterWord(int register) => _registersAt + _registerWords[register];
+        private int RegisterWord(int register)
+            => _inPlace.TryGetValue(register, out int word) ? word : _registersAt + _registers.Words[register];
 
         // Where an instruction's result goes, and the width it is stored at there
         private int Destination(BytecodeInstruction ip, out int width, out bool isFloat)
@@ -688,7 +695,9 @@ public static unsafe class ForgeCompiler
                 if (operand.Kind == OperandKind.Register && _slotOfRegister.TryGetValue(operand.Index, out int addressed)
                     && !(ip.Op == Op.Load && k == 0) && !(ip.Op == Op.Store && k == 1) && !(ip.Op == Op.StructStore && k == 0))
                 {
-                    Emit(&ForgeStructs.AddressOfSlot, RegisterWord(operand.Index), 0, FrameSlot(addressed));
+                    // (A plain struct's address is where it is: what the local holds)
+                    if (PlainOf(_slotTypes.GetValueOrDefault(addressed)) is not null) Emit(&ForgeOps.Copy<Whole>, RegisterWord(operand.Index), FrameSlot(addressed), 0);
+                    else Emit(&ForgeStructs.AddressOfSlot, RegisterWord(operand.Index), 0, FrameSlot(addressed));
                 }
             }
 
@@ -701,7 +710,7 @@ public static unsafe class ForgeCompiler
                 case Op.ConstInt or Op.ConstBool:
                     return Unary(ip, Constant((ulong)ip.IntConstant), real: false, negate: false);
                 case Op.ConstFloat:
-                    return Unary(ip, Constant((ulong)BitConverter.DoubleToInt64Bits(ip.FloatConstant)), real: true, negate: false);
+                    return Unary(ip, Constant(RealBits(ip.FloatConstant)), real: true, negate: false);
 
                 case Op.Store:
                     {
@@ -710,9 +719,16 @@ public static unsafe class ForgeCompiler
                             return Fail("a store with nothing to store");
                         }
 
+                        if (KeptWord(args[1]) is int field)
+                        {
+                            Emit(NarrowedCopy(ip.Type), field, a0, 0);
+                            return true;
+                        }
+
                         if (args[1].Kind != OperandKind.Register || !_slotOfRegister.TryGetValue(args[1].Index, out int slot))
                         {
-                            return StoreThrough(ip, a0, Word(args[1]));
+                            return ip.Type.Kind == BytecodeTypeKind.Struct
+                                ? StoreStruct(args[1], args[0], ip.Type.Aggregate) : StoreThrough(ip, a0, Word(args[1]));
                         }
 
                         // A parameter's own local: it is the parameter's word already
@@ -755,6 +771,25 @@ public static unsafe class ForgeCompiler
                             return Fail("a load of nothing");
                         }
 
+                        // A kept struct, or one inside it: the register is it from here on
+                        if (KeptPart(ip) is not null) return true;
+
+                        // A field of a kept struct, through its address
+                        if (KeptWord(args[0]) is int field)
+                        {
+                            int into = Destination(ip, out int width, out bool isFloat);
+                            if (ip.Type.IsFloat)
+                            {
+                                if (ip.ResultIsSlot && !isFloat) return false;
+                                Emit(width == 4 && isFloat ? &ForgeOps.CopyReal<Single32> : &ForgeOps.CopyReal<Double64>, into, field, 0);
+                                return true;
+                            }
+
+                            if (isFloat) return false;
+                            Emit(FitCopy(width), into, field, 0);
+                            return true;
+                        }
+
                         if (args[0].Kind != OperandKind.Register || !_slotOfRegister.TryGetValue(args[0].Index, out int slot))
                         {
                             return LoadThrough(ip, Word(args[0]));
@@ -776,7 +811,7 @@ public static unsafe class ForgeCompiler
 
                 case Op.DynamicSet:
                     if (a0 < 0 || a1 < 0) return false;
-                    Emit(&ForgeDynamic.Set, 0, a0, a1);
+                    Emit(ip.IntConstant != 0 ? &ForgeDynamic.SetBack : &ForgeDynamic.Set, 0, a0, a1);
                     NameDynamic(ip);
                     return true;
 
@@ -811,7 +846,7 @@ public static unsafe class ForgeCompiler
                     {
                         int a2 = ip.Args.Length > 2 ? Word(ip.Args[2]) : -1;
                         if (a0 < 0 || a1 < 0 || a2 < 0) return false;
-                        Emit(&ForgeDynamic.SetItem, 0, a0, a1, d: a2);
+                        Emit(ip.IntConstant != 0 ? &ForgeDynamic.SetItemBack : &ForgeDynamic.SetItem, 0, a0, a1, d: a2);
                         return true;
                     }
 
@@ -887,6 +922,12 @@ public static unsafe class ForgeCompiler
                             return false;
                         }
 
+                        if (PlainOf(ip.Type) is { } held)
+                        {
+                            Emit(&ForgeStructs.ElementStruct, to, a0, a1, d: BytesOf(held));
+                            return true;
+                        }
+
                         delegate*<ForgeInstruction*, ulong*, ForgeInstruction*> load = ip.Type.Kind switch
                         {
                             BytecodeTypeKind.I1 or BytecodeTypeKind.I8 => &ForgeOps.LoadElement<ByteElement, Whole>,
@@ -919,11 +960,18 @@ public static unsafe class ForgeCompiler
                             return false;
                         }
 
+                        if (ip.Type is { Kind: BytecodeTypeKind.Struct } item)
+                        {
+                            if (PlainOf(item) is { } held) Emit(&ForgeStructs.ElementStruct, _scratch, a0, a1, d: BytesOf(held));
+                            else Emit(&ForgeStructs.AddressOfElement, _scratch, a0, a1);
+                            return PutStruct(_scratch, args[2], item.Aggregate);
+                        }
+
                         delegate*<ForgeInstruction*, ulong*, ForgeInstruction*> store = ip.Type.Kind switch
                         {
                             BytecodeTypeKind.I1 or BytecodeTypeKind.I8 => &ForgeOps.StoreElement<ByteElement>,
                             BytecodeTypeKind.I32 => &ForgeOps.StoreElement<IntElement>,
-                            BytecodeTypeKind.I64 or BytecodeTypeKind.F64 or BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct => &ForgeOps.StoreElement<LongElement>,
+                            BytecodeTypeKind.I64 or BytecodeTypeKind.F64 or BytecodeTypeKind.Ptr => &ForgeOps.StoreElement<LongElement>,
                             BytecodeTypeKind.F32 => &ForgeOps.StoreElement<SingleElement>,
                             _ => null,
                         };
@@ -1144,21 +1192,18 @@ public static unsafe class ForgeCompiler
                             return Fail("a new that is not of a class or a struct");
                         }
 
-                        // A zero struct only copied into a kept one: made there, by the copy
-                        if (ip.HasResult && _zeroNews.ContainsKey(ip.Result))
+                        if (ip.HasResult && !ip.ResultIsSlot && KeepStruct(~ip.Result, RegisterWord(ip.Result), CodeOf(_current!), _at))
                         {
                             return true;
                         }
 
-                        RuntimeLayout layout = RuntimeLayout.Of(type);
                         int to = Destination(ip, out _, out bool isFloat);
                         if (isFloat)
                         {
                             return false;
                         }
 
-                        // A class with struct fields makes their objects with it
-                        Emit(layout.HasStructFields ? &ForgeStructs.NewDeep : &ForgeOps.NewObject, to, 0, 1 + layout.Shapes.Length, d: module.TypeId(type));
+                        NewStruct(type, to);
                         return true;
                     }
 
@@ -1169,69 +1214,12 @@ public static unsafe class ForgeCompiler
                             return Fail("a struct copy of nothing");
                         }
 
-                        BytecodeOperand target = args[0];
-
-                        // Into a struct kept in the frame, field by field: from another one kept in the
-                        // frame, or from a by-value parameter (always a struct, never null)
-                        if (FrameStructOf(target) is { } into)
+                        if (ip.Symbol is not TypeSymbol { AggregateKind: AggregateKind.Struct } type)
                         {
-                            if (FrameStructOf(args[1]) is { } source)
-                            {
-                                for (int k = 1; k <= into.Fields; k++)
-                                {
-                                    Emit(&ForgeOps.Copy<Whole>, into.Base + k, source.Base + k, 0);
-                                }
-
-                                return true;
-                            }
-
-                            if (args[1].Kind == OperandKind.Register && _zeroNews.ContainsKey(args[1].Index))
-                            {
-                                int zero = Constant(0);
-                                for (int k = 1; k <= into.Fields; k++)
-                                {
-                                    Emit(&ForgeOps.Copy<Whole>, into.Base + k, zero, 0);
-                                }
-
-                                return true;
-                            }
-
-                            if (IsStructParameter(args[1]) || IsStructResult(args[1]))
-                            {
-                                FieldSymbol[] fields = FieldsOf(into.Type);
-                                for (int k = 1; k <= into.Fields; k++)
-                                {
-                                    Emit(&ForgeOps.LoadField<Whole>, into.Base + k, a1, k);
-                                    Pending made = _code[^1];
-                                    made.Instruction.Table = (long*)(nint)ForgeExceptions.Name(k - 1 < fields.Length ? fields[k - 1].Name : "field");
-                                    _code[^1] = made;
-                                }
-
-                                return true;
-                            }
+                            return Fail("a struct copy of no struct");
                         }
 
-                        if (target.Kind == OperandKind.Register && _slotOfRegister.TryGetValue(target.Index, out int local))
-                        {
-                            Emit(&ForgeStructs.StoreAt, 0, 0, FrameSlot(local), d: a1);
-                            return true;
-                        }
-
-                        if (a0 < 0)
-                        {
-                            return Fail("a struct copy into nothing");
-                        }
-
-                        if (IsAddress(target))
-                        {
-                            Emit(&ForgeStructs.StoreAt, 0, a0, -1, d: a1);
-                        }
-                        else
-                        {
-                            Emit(&ForgeStructs.StoreInto, 0, a0, 0, d: a1);
-                        }
-
-                        return true;
+                        return StoreStruct(args[0], args[1], type);
                     }
 
                 case Op.FieldAddr:
@@ -1241,13 +1229,45 @@ public static unsafe class ForgeCompiler
                             return Fail("a field the core cannot find");
                         }
 
+                        if (ip.HasResult && !ip.ResultIsSlot && KeptWord(BytecodeOperand.Register(ip.Result)) is not null) return true;
+
                         int to = Destination(ip, out _, out bool isFloat);
                         if (isFloat)
                         {
                             return false;
                         }
 
-                        Emit(&ForgeStructs.AddressOfField, to, a0, word, d: ForgeExceptions.Name(((FieldSymbol)ip.Symbol!).Name));
+                        var asked = (FieldSymbol)ip.Symbol!;
+                        if (InsideOf(ip) is int offset)
+                        {
+                            Emit(&ForgeStructs.Embedded, to, a0, offset);
+                            Name(asked);
+                            return true;
+                        }
+
+                        // A field declared a type parameter may hold a plain struct, whose address is its pointer, the word
+                        // itself: known here when a struct is put there next, else looked up when it runs
+                        if (asked.Type is TypeParameterType)
+                        {
+                            if (_following is { Op: Op.StructStore, Symbol: TypeSymbol stored } store && Reads(store.Args[0], ip))
+                            {
+                                if (RuntimeLayout.IsPlain(stored))
+                                {
+                                    Emit(&ForgeOps.LoadField<Whole>, to, a0, word);
+                                    Name(asked);
+                                    return true;
+                                }
+                            }
+                            else
+                            {
+                                Emit(&ForgeStructs.AddressOfOpenField, to, a0, word, d: ForgeExceptions.Name(asked.Name));
+                                return true;
+                            }
+                        }
+
+                        int place = PlaceOf(ip);
+                        if (ForgeCells.CellOf(place) == ForgeCell.Word) Emit(&ForgeStructs.AddressOfField, to, a0, ForgeCells.OffsetOf(place) / sizeof(ulong), d: ForgeExceptions.Name(asked.Name));
+                        else Emit(&ForgeStructs.AddressOfCell, to, a0, ForgeCells.OffsetOf(place), d: ForgeExceptions.Name(asked.Name));
                         return true;
                     }
 
@@ -1258,6 +1278,12 @@ public static unsafe class ForgeCompiler
                             or BytecodeTypeKind.I64 or BytecodeTypeKind.F64))
                         {
                             return Fail($"the address of an element of {ip.Type.Kind}");
+                        }
+
+                        if (_following is { Op: Op.StructStore, Symbol: TypeSymbol stored } store && Reads(store.Args[0], ip) && RuntimeLayout.IsPlain(stored))
+                        {
+                            Emit(&ForgeStructs.ElementStruct, Destination(ip, out _, out _), a0, a1, d: BytesOf(stored));
+                            return true;
                         }
 
                         Emit(&ForgeStructs.AddressOfElement, Destination(ip, out _, out _), a0, a1);
@@ -1273,10 +1299,7 @@ public static unsafe class ForgeCompiler
                             return Fail("a static the core cannot find");
                         }
 
-                        Emit(&ForgeStructs.AddressOfStatic, Destination(ip, out _, out _), 0, 0);
-                        Pending made = _code[^1];
-                        made.Instruction.Table = (long*)word;
-                        _code[^1] = made;
+                        AddressOfStatic(Destination(ip, out _, out _), (FieldSymbol)ip.Symbol!, word);
                         return true;
                     }
 
@@ -1331,9 +1354,9 @@ public static unsafe class ForgeCompiler
                         }
 
                         // A struct: a copy of its own on the heap, an object of its class
-                        if (ip.Symbol is TypeSymbol { AggregateKind: AggregateKind.Struct })
+                        if (ip.Symbol is TypeSymbol { AggregateKind: AggregateKind.Struct } boxedStruct)
                         {
-                            Emit(&ForgeStructs.Box, to, a0, 0);
+                            Emit(&ForgeStructs.Box, to, a0, RuntimeLayout.IsPlain(boxedStruct) ? module.TypeId(boxedStruct) : 0);
                             return true;
                         }
 
@@ -1382,6 +1405,12 @@ public static unsafe class ForgeCompiler
                         }
 
                         int to = Destination(ip, out int width, out bool isFloat);
+                        if (RuntimeLayout.PlainStruct(((FieldSymbol)ip.Symbol!).Type) is not null)
+                        {
+                            AddressOfStatic(to, (FieldSymbol)ip.Symbol!, word);
+                            return true;
+                        }
+
                         if (shape.IsFloat || ip.Type.IsFloat)
                         {
                             if (ip.ResultIsSlot && !isFloat)
@@ -1421,7 +1450,13 @@ public static unsafe class ForgeCompiler
                             return Fail("a static the core cannot find");
                         }
 
-                        // Narrowed to the field's width, as StaticBlock.PutAt narrows
+                        if (ip.Type.Kind == BytecodeTypeKind.Struct)
+                        {
+                            AddressOfStatic(_scratch, (FieldSymbol)ip.Symbol!, word);
+                            return PutStruct(_scratch, args[0], ip.Type.Aggregate, IsOpen((FieldSymbol)ip.Symbol!));
+                        }
+
+                        // Narrowed to the field's width
                         Emit((shape.Width, shape.IsFloat) switch
                         {
                             (4, true) => &ForgeOps.StoreStaticReal<Single32>,
@@ -1443,6 +1478,35 @@ public static unsafe class ForgeCompiler
                         }
 
                         int to = Destination(ip, out int width, out bool isFloat);
+
+                        // Read where it is
+                        if (ip.HasResult && !ip.ResultIsSlot && _inPlace.ContainsKey(ip.Result) && FrameStructOf(args[0]) is not null)
+                        {
+                            return true;
+                        }
+
+                        // A struct inside a kept one: the register is it from here on
+                        if (KeptPart(ip) is not null) return true;
+
+                        // A struct in an object's own words is at a known place in it. The object may be null, and that is
+                        // found where this is: here, or by the first read through it when that comes right after
+                        (int holder, int from, FieldSymbol? asked) = Holder(args[0], a0);
+                        if (InsideOf(ip) is int offset)
+                        {
+                            asked ??= (FieldSymbol)ip.Symbol!;
+                            bool isWhole = _whole.Contains(ip.Result);
+                            if (!ip.ResultIsSlot && args[0].Kind is OperandKind.Register or OperandKind.Parameter
+                                && !(args[0].Kind == OperandKind.Register && _inPlace.ContainsKey(args[0].Index))
+                                && (isWhole || asked.Container is TypeSymbol { AggregateKind: AggregateKind.Struct } || IsReadNext(ip)))
+                            {
+                                _insides[ip.Result] = (holder, from + offset, asked);
+                                if (!isWhole) return true;
+                            }
+
+                            Emit(&ForgeStructs.Embedded, to, holder, from + offset);
+                            Name(asked);
+                            return true;
+                        }
 
                         // A field of a struct kept in the frame is a frame word
                         if (FrameStructOf(args[0]) is { } kept)
@@ -1467,31 +1531,8 @@ public static unsafe class ForgeCompiler
                             return true;
                         }
 
-                        if (ip.Type.IsFloat)
-                        {
-                            if (ip.ResultIsSlot && !isFloat)
-                            {
-                                return false;
-                            }
-
-                            Emit(width == 4 && isFloat ? &ForgeOps.LoadFieldReal<Single32> : &ForgeOps.LoadFieldReal<Double64>, to, a0, word);
-                        }
-                        else
-                        {
-                            if (isFloat)
-                            {
-                                return false;
-                            }
-
-                            Emit(width switch
-                            {
-                                4 => &ForgeOps.LoadField<Int32Wide>,
-                                1 => &ForgeOps.LoadField<ByteWide>,
-                                _ => &ForgeOps.LoadField<Whole>,
-                            }, to, a0, word);
-                        }
-
-                        NameField(ip);
+                        if (!LoadField(ip, to, holder, from, PlaceOf(ip), width, isFloat)) return false;
+                        Name(asked ?? (FieldSymbol)ip.Symbol!);
                         return true;
                     }
 
@@ -1502,35 +1543,34 @@ public static unsafe class ForgeCompiler
                             return Fail("a field the core cannot find");
                         }
 
-                        // Narrowed to the field's type, as the interpreter's instance writes are
-                        delegate*<ForgeInstruction*, ulong*, ForgeInstruction*> store = ip.Type.Kind switch
+                        (int holder, int from, FieldSymbol? asked) = Holder(args[0], a0);
+                        if (ip.Type is { Kind: BytecodeTypeKind.Struct } inner)
                         {
-                            BytecodeTypeKind.I32 => &ForgeOps.StoreField<Int32Wide>,
-                            BytecodeTypeKind.I1 or BytecodeTypeKind.I8 => &ForgeOps.StoreField<ByteWide>,
-                            BytecodeTypeKind.F32 => &ForgeOps.StoreFieldReal<Single32>,
-                            BytecodeTypeKind.I64 or BytecodeTypeKind.F64 or BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct => &ForgeOps.StoreField<Whole>,
-                            _ => null,
-                        };
-                        if (store == null)
-                        {
-                            return Fail($"a field of {ip.Type.Kind}");
+                            if (FrameStructOf(args[0]) is { } whole) return Keep(whole.Base + word - 1, args[1], inner.Aggregate!);
+                            if (PlainOf(inner) is null) Emit(&ForgeStructs.AddressOfField, _scratch, holder, (from / sizeof(ulong)) + word, d: ForgeExceptions.Name(((FieldSymbol)ip.Symbol!).Name));
+                            else
+                            {
+                                if (InsideOf(ip) is int offset) Emit(&ForgeStructs.Embedded, _scratch, holder, from + offset);
+                                else Emit(&ForgeOps.LoadField<Whole>, _scratch, holder, (from / sizeof(ulong)) + word);
+                                Name(asked ?? (FieldSymbol)ip.Symbol!);
+                            }
+
+                            return PutStruct(_scratch, args[1], inner.Aggregate);
                         }
+
+                        if (ip.Type.Kind is BytecodeTypeKind.Void or BytecodeTypeKind.Struct) return Fail($"a field of {ip.Type.Kind}");
 
                         // Into a struct kept in the frame: the frame word, narrowed as the field is
                         if (FrameStructOf(args[0]) is { } kept)
                         {
-                            Emit(ip.Type.Kind switch
-                            {
-                                BytecodeTypeKind.I32 => &ForgeOps.Copy<Int32Wide>,
-                                BytecodeTypeKind.I1 or BytecodeTypeKind.I8 => &ForgeOps.Copy<ByteWide>,
-                                BytecodeTypeKind.F32 => &ForgeOps.CopyReal<Single32>,
-                                _ => &ForgeOps.Copy<Whole>,
-                            }, kept.Base + word, a1, 0);
+                            // Worked out there
+                            if (a1 == kept.Base + word) return true;
+                            Emit(NarrowedCopy(ip.Type), kept.Base + word, a1, 0);
                             return true;
                         }
 
-                        Emit(store, 0, a0, word, d: a1);
-                        NameField(ip);
+                        StoreField(ip.Type, holder, from, PlaceOf(ip), a1);
+                        Name(asked ?? (FieldSymbol)ip.Symbol!);
                         return true;
                     }
 
@@ -1577,10 +1617,14 @@ public static unsafe class ForgeCompiler
                         return false;
                     }
 
-                    // A struct kept in the frame goes back as a copy on the heap: the frame does not outlive this
-                    if (FrameStructOf(args[0]) is not null)
+                    // A struct kept in the frame goes back as a copy on the heap: the frame does not outlive this. The copy
+                    // is made in the word before the struct, which nothing reads again
+                    if (PartOf(args[0]) is { } part && _frameStructs.TryGetValue(part.Key, out var returned))
                     {
-                        Emit(&ForgeStructs.Materialize, a0, a0, 0);
+                        NewStruct(part.Type, returned.Base);
+                        if (!PutStruct(returned.Base, args[0], part.Type)) return false;
+                        Emit(&ForgeOps.Return, returned.Base, 0, 0);
+                        return true;
                     }
 
                     Emit(&ForgeOps.Return, a0, 0, 0);
@@ -1707,6 +1751,17 @@ public static unsafe class ForgeCompiler
                     {
                         _registerTypes[ip.Result] = ResultType(ip);
                         _registerOps[ip.Result] = ip.Op;
+                        if ((ip.Op == Op.New ? ip.Symbol as TypeSymbol : ip.Op is Op.StringOf or Op.Box ? null : ip.Type.Aggregate) is { AggregateKind: AggregateKind.Struct } held)
+                        {
+                            _registerStructs[ip.Result] = held;
+                        }
+
+                        if (ip.Op == Op.StaticAddr && IsOpen((FieldSymbol)ip.Symbol!)) _openStatics.Add(ip.Result);
+                    }
+
+                    for (int k = 0; k < ip.Args.Length; k++)
+                    {
+                        if (ip.Args[k].Kind == OperandKind.Register && !(k == 0 && ip.Op is Op.FieldLoad or Op.FieldStore)) _whole.Add(ip.Args[k].Index);
                     }
 
                     foreach (BytecodeBlock target in ip.Targets) Jump(block, target);
@@ -1861,7 +1916,12 @@ public static unsafe class ForgeCompiler
         //      `&&`. False skips straight to F2; true runs T, which decides for itself.
         private int Fuse(BytecodeInstruction[] code, int i)
         {
-            if (DynamicUnbox(code, i) || ArrayField(code, i) || BitwiseChain(code, i) || Chain(code, i) || FieldThrough(code, i))
+            if (ArrayField(code, i) is int fused and > 0)
+            {
+                return fused;
+            }
+
+            if (DynamicUnbox(code, i) || BitwiseChain(code, i) || Chain(code, i) || FieldThrough(code, i))
             {
                 return 2;
             }
@@ -2116,37 +2176,70 @@ public static unsafe class ForgeCompiler
 
         // `element = array[index]; value = element.field`: keep the object pointer inside one
         // handler. Both original checks still run, in order, and report through the same catch edge.
-        private bool ArrayField(BytecodeInstruction[] code, int i)
+        // The field may be one of a struct inside the element, at any depth: how many instructions it was, or 0.
+        private int ArrayField(BytecodeInstruction[] code, int i)
         {
             BytecodeInstruction element = code[i];
             if (element.Op != Op.ArrayLoad || i + 1 >= code.Length || !element.HasResult || element.ResultIsSlot
                 || element.Type.Kind is not (BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct)
                 || element.Args.Length != 2 || ReadsOf(element) != 1)
             {
-                return false;
+                return 0;
             }
 
-            BytecodeInstruction field = code[i + 1];
-            if (field.Op != Op.FieldLoad || !field.HasResult || !field.Type.IsNumeric || field.Args.Length != 1
-                || !Reads(field.Args[0], element) || field.Unwind != element.Unwind
-                || FieldWord(field) is not int word || field.Symbol is not FieldSymbol symbol
-                || UsedElsewhere(element, field))
+            int at = i + 1, inside = 0;
+            BytecodeInstruction holder = element, field = code[at];
+            FieldSymbol? first = field.Symbol as FieldSymbol;
+            while (field.Op == Op.FieldLoad && field.HasResult && !field.ResultIsSlot && at + 1 < code.Length && InsideOf(field) is int further
+                && Reads(field.Args[0], holder) && ReadsOf(field) == 1 && field.Unwind == element.Unwind)
             {
-                return false;
+                inside += further;
+                holder = field;
+                field = code[++at];
+            }
+
+            if (field.Op != Op.FieldLoad || !field.HasResult || !field.Type.IsNumeric || field.Args.Length != 1
+                || !Reads(field.Args[0], holder) || field.Unwind != element.Unwind
+                || FieldWord(field) is not int word || first is not { } symbol
+                || (ReferenceEquals(holder, element) && UsedElsewhere(element, field)))
+            {
+                return 0;
             }
 
             int array = Word(element.Args[0]), index = Word(element.Args[1]);
-            if (array < 0 || index < 0) return false;
+            if (array < 0 || index < 0) return 0;
             int to = Destination(field, out int width, out bool isFloat);
             delegate*<ForgeInstruction*, ulong*, ForgeInstruction*> handler;
-            if (field.Type.IsFloat)
+            TypeSymbol? held = PlainOf(element.Type);
+            int place = PlaceOf(field), on = inside + ForgeCells.OffsetOf(place);
+            ForgeCell cell = ForgeCells.CellOf(place);
+            if (isFloat ? !field.Type.IsFloat : field.Type.IsFloat && field.ResultIsSlot) return 0;
+            if (cell != ForgeCell.Word)
             {
-                if (field.ResultIsSlot && !isFloat) return false;
-                handler = width == 4 && isFloat ? &ForgeArrayFields.LoadReal<Single32> : &ForgeArrayFields.LoadReal<Double64>;
+                handler = cell switch
+                {
+                    ForgeCell.Byte => held is null ? &ForgeArrayFields.LoadCell<ByteElement, Whole> : &ForgeArrayFields.LoadInside<ByteElement, Whole>,
+                    ForgeCell.Single => held is null ? &ForgeArrayFields.LoadCell<SingleElement, Whole> : &ForgeArrayFields.LoadInside<SingleElement, Whole>,
+                    _ when width == 1 => held is null ? &ForgeArrayFields.LoadCell<IntElement, ByteWide> : &ForgeArrayFields.LoadInside<IntElement, ByteWide>,
+                    _ => held is null ? &ForgeArrayFields.LoadCell<IntElement, Whole> : &ForgeArrayFields.LoadInside<IntElement, Whole>,
+                };
+            }
+            else if (field.Type.IsFloat)
+            {
+                if (held is not null) handler = width == 4 && isFloat ? &ForgeArrayFields.LoadInsideReal<Single32> : &ForgeArrayFields.LoadInsideReal<Double64>;
+                else handler = width == 4 && isFloat ? &ForgeArrayFields.LoadReal<Single32> : &ForgeArrayFields.LoadReal<Double64>;
+            }
+            else if (held is not null)
+            {
+                handler = width switch
+                {
+                    4 => &ForgeArrayFields.LoadInside<LongElement, Int32Wide>,
+                    1 => &ForgeArrayFields.LoadInside<LongElement, ByteWide>,
+                    _ => &ForgeArrayFields.LoadInside<LongElement, Whole>,
+                };
             }
             else
             {
-                if (isFloat) return false;
                 handler = width switch
                 {
                     4 => &ForgeArrayFields.Load<Int32Wide>,
@@ -2155,12 +2248,12 @@ public static unsafe class ForgeCompiler
                 };
             }
 
-            Emit(handler, to, array, index, d: word, name: "array field " + field.Type);
+            Emit(handler, to, array, index, d: held is null && cell == ForgeCell.Word ? on / sizeof(ulong) : on, name: "array field " + field.Type);
             Pending made = _code[^1];
-            made.Instruction.Table = (long*)(nint)ForgeExceptions.Name(symbol.Name);
+            made.Instruction.Table = (long*)(nint)(held is null ? ForgeExceptions.Name(symbol.Name) : BytesOf(held));
             made.NotTaken = element.Unwind;
             _code[^1] = made;
-            return true;
+            return at - i + 1;
         }
 
         // `a = &obj.field; load a` (or `store v, a`), a read nowhere else: the field read (or written) as
@@ -2169,7 +2262,7 @@ public static unsafe class ForgeCompiler
         {
             BytecodeInstruction address = code[i];
             if (address.Op != Op.FieldAddr || i + 1 >= code.Length || !address.HasResult || address.ResultIsSlot
-                || ReadsOf(address) != 1 || FieldWord(address) is not int word || address.Args.Length < 1
+                || ReadsOf(address) != 1 || FieldWord(address) is null || address.Args.Length < 1
                 || FrameStructOf(address.Args[0]) is not null || address.Symbol is not FieldSymbol field)
             {
                 return false;
@@ -2185,46 +2278,12 @@ public static unsafe class ForgeCompiler
             if (use.Op == Op.Load && use.Args.Length == 1 && Reads(use.Args[0], address))
             {
                 int to = Destination(use, out int width, out bool isFloat);
-                if (use.Type.IsFloat)
-                {
-                    if (use.ResultIsSlot && !isFloat)
-                    {
-                        return false;
-                    }
-
-                    Emit(width == 4 && isFloat ? &ForgeOps.LoadFieldReal<Single32> : &ForgeOps.LoadFieldReal<Double64>, to, target, word);
-                }
-                else
-                {
-                    if (isFloat || use.Type.Kind == BytecodeTypeKind.Struct)
-                    {
-                        return false;
-                    }
-
-                    Emit(width switch
-                    {
-                        4 => &ForgeOps.LoadField<Int32Wide>,
-                        1 => &ForgeOps.LoadField<ByteWide>,
-                        _ => &ForgeOps.LoadField<Whole>,
-                    }, to, target, word);
-                }
+                if (use.Type.Kind == BytecodeTypeKind.Struct || !LoadField(use, to, target, 0, PlaceOf(address), width, isFloat)) return false;
             }
             else if (use.Op == Op.Store && use.Args.Length == 2 && Reads(use.Args[1], address) && Word(use.Args[0]) is int value and >= 0)
             {
-                delegate*<ForgeInstruction*, ulong*, ForgeInstruction*> store = use.Type.Kind switch
-                {
-                    BytecodeTypeKind.I32 => &ForgeOps.StoreField<Int32Wide>,
-                    BytecodeTypeKind.I1 or BytecodeTypeKind.I8 => &ForgeOps.StoreField<ByteWide>,
-                    BytecodeTypeKind.F32 => &ForgeOps.StoreFieldReal<Single32>,
-                    BytecodeTypeKind.I64 or BytecodeTypeKind.F64 or BytecodeTypeKind.Ptr => &ForgeOps.StoreField<Whole>,
-                    _ => null,
-                };
-                if (store == null)
-                {
-                    return false;
-                }
-
-                Emit(store, 0, target, word, d: value);
+                if (use.Type.Kind is BytecodeTypeKind.Void or BytecodeTypeKind.Struct) return false;
+                StoreField(use.Type, target, 0, PlaceOf(address), value);
             }
             else
             {
@@ -2458,6 +2517,7 @@ public static unsafe class ForgeCompiler
                 return false;
             }
 
+            ForgeHandlers.Library(handler);
             Emit(handler, to, b, c, d: d);
             return true;
         }
@@ -2532,6 +2592,16 @@ public static unsafe class ForgeCompiler
         // skipped), else what the interpreter's Describe writes
         private bool TextOfReference(BytecodeInstruction ip, int from)
         {
+            // A struct is made an object first: it is its class that says how it is written
+            bool isStruct = ip.Type.Kind == BytecodeTypeKind.Struct;
+            if (isStruct)
+            {
+                int boxed = Destination(ip, out _, out _);
+                if (boxed == Discard) return true;
+                Emit(&ForgeStructs.Box, boxed, from, PlainOf(ip.Type) is { } held ? module.TypeId(held) : 0);
+                from = boxed;
+            }
+
             ForgeCallee** own = module.ToStringTable(out int count);
             if (!LowerSite(ip, null, own, count, BytecodeType.Pointer, "toString"))
             {
@@ -2541,6 +2611,12 @@ public static unsafe class ForgeCompiler
             Pending dispatch = _code[^1];
             dispatch.Instruction.Handler = &ForgeOps.TextOverride;
             dispatch.Name = "own ToString";
+            if (isStruct)
+            {
+                dispatch.Instruction.B = from;
+                ForgeCallSite.Arguments(dispatch.Site)[0] = from;
+            }
+
             _code[^1] = dispatch;
             return Strings(&ForgeJSONObjects.Describe, ip, from, 0);
         }
@@ -2596,6 +2672,7 @@ public static unsafe class ForgeCompiler
                     return Fail($"a call to {method.QualifiedName} the core cannot read");
                 }
 
+                ForgeHandlers.Library(host);
                 Emit(host, to, b, c);
                 Pending made = _code[^1];
                 made.Instruction.D = d;
@@ -2678,7 +2755,8 @@ public static unsafe class ForgeCompiler
                     return Fail($"a call to {method.QualifiedName} with an argument the core cannot read");
                 }
 
-                kinds[k] = kind is BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct ? ForgeHostCalls.KindReference : ForgeHostCalls.KindNumber;
+                kinds[k] = StructOf(args[k]) is { } held && RuntimeLayout.IsPlain(held) ? ForgeHostCalls.KindStruct + module.TypeId(held)
+                    : kind is BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct ? ForgeHostCalls.KindReference : ForgeHostCalls.KindNumber;
             }
 
             int to = Destination(ip, out int width, out bool isFloat);
@@ -2710,6 +2788,176 @@ public static unsafe class ForgeCompiler
             _ => false,
         };
 
+        // The plain struct a type is, or null
+        private static TypeSymbol? PlainOf(BytecodeType type)
+            => type is { Kind: BytecodeTypeKind.Struct, Aggregate: { } held } && RuntimeLayout.IsPlain(held) ? held : null;
+
+        // How many values a plain struct has, each a word where it is kept in the frame, and the bytes they take elsewhere
+        private static int ValuesOf(TypeSymbol plain) => RuntimeLayout.Of(plain).Size - 1;
+
+        private static int BytesOf(TypeSymbol plain) => RuntimeLayout.Of(plain).Bytes;
+
+        // A field read into a register or a local: the holder's word, and how many bytes on from it what holds the field is
+        private bool LoadField(BytecodeInstruction load, int to, int holder, int from, int place, int width, bool isFloat)
+        {
+            if (isFloat ? !load.Type.IsFloat : load.Type.IsFloat && load.ResultIsSlot) return false;
+            int at = from + ForgeCells.OffsetOf(place);
+            ForgeCell cell = ForgeCells.CellOf(place);
+            if (cell != ForgeCell.Word)
+            {
+                Emit(cell switch
+                {
+                    ForgeCell.Byte => &ForgeOps.LoadCell<ByteElement, Whole>,
+                    ForgeCell.Single => &ForgeOps.LoadCell<SingleElement, Whole>,
+                    _ when width == 1 => &ForgeOps.LoadCell<IntElement, ByteWide>,
+                    _ => &ForgeOps.LoadCell<IntElement, Whole>,
+                }, to, holder, at);
+                return true;
+            }
+
+            at /= sizeof(ulong);
+            if (load.Type.IsFloat)
+            {
+                Emit(width == 4 && isFloat ? &ForgeOps.LoadFieldReal<Single32> : &ForgeOps.LoadFieldReal<Double64>, to, holder, at);
+                return true;
+            }
+
+            Emit(width switch
+            {
+                4 => &ForgeOps.LoadField<Int32Wide>,
+                1 => &ForgeOps.LoadField<ByteWide>,
+                _ => &ForgeOps.LoadField<Whole>,
+            }, to, holder, at);
+            return true;
+        }
+
+        // A field written, narrowed to its type
+        private void StoreField(BytecodeType type, int holder, int from, int place, int value)
+        {
+            int at = from + ForgeCells.OffsetOf(place);
+            ForgeCell cell = ForgeCells.CellOf(place);
+            if (cell != ForgeCell.Word)
+            {
+                Emit(cell switch
+                {
+                    ForgeCell.Byte => &ForgeOps.StoreCell<ByteElement>,
+                    ForgeCell.Single => &ForgeOps.StoreCell<SingleElement>,
+                    _ => &ForgeOps.StoreCell<IntElement>,
+                }, 0, holder, at, d: value);
+                return;
+            }
+
+            Emit(type.Kind switch
+            {
+                BytecodeTypeKind.I32 => &ForgeOps.StoreField<Int32Wide>,
+                BytecodeTypeKind.I1 or BytecodeTypeKind.I8 => &ForgeOps.StoreField<ByteWide>,
+                BytecodeTypeKind.F32 => &ForgeOps.StoreFieldReal<Single32>,
+                _ => &ForgeOps.StoreField<Whole>,
+            }, 0, holder, at / sizeof(ulong), d: value);
+        }
+
+        // The struct an operand is, or null when it is none
+        private TypeSymbol? StructOf(in BytecodeOperand operand) => operand.Kind switch
+        {
+            OperandKind.Parameter when operand.Index == 0 && IsSelf(operand) => (TypeSymbol)function.Symbol!.Container!,
+            OperandKind.Parameter when operand.Index < function.ParameterTypes.Count && !_addressParameters.Contains(operand.Index)
+                => function.ParameterTypes[operand.Index].Kind == BytecodeTypeKind.Struct ? function.ParameterTypes[operand.Index].Aggregate : null,
+            OperandKind.Register => _registerStructs.GetValueOrDefault(operand.Index),
+            OperandKind.Slot => _slotTypes.GetValueOrDefault(operand.Index) is { Kind: BytecodeTypeKind.Struct } type ? type.Aggregate : null,
+            _ => null,
+        };
+
+        // A struct method's self: the struct's own pointer, whatever struct it is
+        private bool IsSelf(in BytecodeOperand operand) => operand.Kind == OperandKind.Parameter && operand.Index == 0
+            && function.Symbol is { IsStatic: false, Container: TypeSymbol { AggregateKind: AggregateKind.Struct } };
+
+        // A static whose word points at the plain struct it holds, as its type does not say it holds one
+        private static bool IsOpen(FieldSymbol field) => field.Type is TypeParameterType;
+
+        // What puts a struct where only an address of its own says
+        private static bool StoresStruct(BytecodeInstruction ip)
+            => ip.Op is Op.FieldStore or Op.ArrayStore or Op.StaticStore && ip.Type.Kind == BytecodeTypeKind.Struct;
+
+        private void AddressOfStatic(int to, FieldSymbol field, ulong* word)
+        {
+            Emit(&ForgeStructs.AddressOfStatic, to, 0, 0);
+            Pending made = _code[^1];
+            made.Instruction.Table = (long*)(RuntimeLayout.PlainStruct(field.Type) is null ? word : word - 1);
+            _code[^1] = made;
+        }
+
+        // A struct copied into where an operand says: a local, an address, or a struct read from somewhere
+        private bool StoreStruct(in BytecodeOperand into, in BytecodeOperand value, TypeSymbol? type)
+        {
+            if (type is null) return Fail("a struct copy of no struct");
+            int local = into.Kind == OperandKind.Register && _slotOfRegister.TryGetValue(into.Index, out int slot) ? FrameSlot(slot) : -1;
+            if (RuntimeLayout.IsPlain(type))
+            {
+                if ((FrameStructOf(into)?.Base ?? KeptWord(into)) is int kept)
+                {
+                    return Keep(kept, value, type);
+                }
+
+                return PutStruct(local >= 0 ? local : Word(into), value, type, into.Kind == OperandKind.Register && _openStatics.Contains(into.Index));
+            }
+
+            if (local >= 0)
+            {
+                Emit(&ForgeStructs.StoreLocal, 0, 0, local, d: Word(value));
+                return true;
+            }
+
+            if (Word(into) < 0) return Fail("a struct copy into nothing");
+            if (IsAddress(into) && !IsSelf(into)) return PutStruct(Word(into), value, type);
+            Emit(&ForgeStructs.StoreInto, 0, Word(into), 0, d: Word(value));
+            return true;
+        }
+
+        // A struct copied over one kept in the frame
+        private bool Keep(int kept, in BytecodeOperand value, TypeSymbol type)
+        {
+            if (FrameStructOf(value) is { } source)
+            {
+                Emit(&ForgeStructs.CopyWords, kept, source.Base, ValuesOf(type));
+                return true;
+            }
+
+            // A static declared a type parameter holds no struct until the first is put there
+            bool mayBeNothing = value.Kind == OperandKind.Register && _registerOps.GetValueOrDefault(value.Index) == Op.StaticLoad;
+            if (Word(value) < 0) return Fail("a struct copy of nothing");
+            Emit(&ForgeStructs.LoadWords, mayBeNothing ? 1 : 0, Word(value), kept, d: ValuesOf(type));
+            Places(type);
+            return true;
+        }
+
+        // Where the values of the struct the instruction copies are in memory
+        private void Places(TypeSymbol type)
+        {
+            Pending made = _code[^1];
+            made.Instruction.Table = (long*)module.PlacesOf(type);
+            _code[^1] = made;
+        }
+
+        // A struct copied to where a word of the frame is the address of. isOpen: what is there is a word that points at it
+        private bool PutStruct(int target, in BytecodeOperand value, TypeSymbol? type, bool isOpen = false)
+        {
+            int from = Word(value);
+            if (type is null || target < 0 || from < 0) return Fail("a struct copy into nothing");
+            if (!RuntimeLayout.IsPlain(type)) Emit(&ForgeStructs.StoreAt, 0, target, 0, d: from);
+            else if (isOpen) Emit(&ForgeStructs.StorePlainAt, 0, target, module.TypeId(type), d: from);
+            else if (FrameStructOf(value) is { } kept)
+            {
+                Emit(&ForgeStructs.SaveWords, 0, target, ValuesOf(type), d: kept.Base);
+                Places(type);
+            }
+            else
+            {
+                Emit(&ForgeStructs.MoveWords, 0, target, BytesOf(type), d: from);
+            }
+
+            return true;
+        }
+
         // A store through an address, at the width of what is stored (the slot rules)
         private bool StoreThrough(BytecodeInstruction ip, int value, int address)
         {
@@ -2718,12 +2966,12 @@ public static unsafe class ForgeCompiler
                 return Fail("a store through an address the core cannot read");
             }
 
-            FieldShape shape = ip.Type.Kind is BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct ? FieldShape.Full : Widths.ShapeOf(ip.Type);
-            Emit((shape.Width, shape.IsFloat) switch
+            Emit(ip.Type.Kind switch
             {
-                (4, true) => &ForgeStructs.StoreAtWordReal<Single32>,
-                (4, false) => &ForgeStructs.StoreAtWord<Int32Wide>,
-                (1, _) => &ForgeStructs.StoreAtWord<ByteWide>,
+                BytecodeTypeKind.I1 or BytecodeTypeKind.I8 => &ForgeStructs.StoreAtCell<ByteElement>,
+                BytecodeTypeKind.I32 => &ForgeStructs.StoreAtCell<IntElement>,
+                BytecodeTypeKind.F32 => &ForgeStructs.StoreAtCell<SingleElement>,
+                BytecodeTypeKind.F64 => &ForgeStructs.StoreAtWordReal<Double64>,
                 _ => &ForgeStructs.StoreAtWord<Whole>,
             }, 0, address, 0, d: value);
             return true;
@@ -2738,103 +2986,61 @@ public static unsafe class ForgeCompiler
                 return Fail("a load through an address the core cannot read");
             }
 
-            if (ip.Type.IsFloat)
+            // A struct's address is the struct itself, and so is a struct method's self
+            if (ip.Type.Kind == BytecodeTypeKind.Struct
+                && (IsSelf(ip.Args[0]) || PlainOf(ip.Type) is not null && !(ip.Args[0].Kind == OperandKind.Register && _openStatics.Contains(ip.Args[0].Index))))
             {
-                if (ip.ResultIsSlot && !isFloat)
-                {
-                    return false;
-                }
-
-                Emit(width == 4 && isFloat ? &ForgeStructs.LoadAtReal<Single32> : &ForgeStructs.LoadAtReal<Double64>, to, address, 0);
+                Emit(&ForgeOps.Copy<Whole>, to, address, 0);
+                return true;
             }
-            else
-            {
-                if (isFloat)
-                {
-                    return false;
-                }
 
-                Emit(width switch
+            if (isFloat ? !ip.Type.IsFloat : ip.Type.IsFloat && ip.ResultIsSlot) return false;
+            Emit(ip.Type.Kind switch
+            {
+                BytecodeTypeKind.I1 or BytecodeTypeKind.I8 => &ForgeStructs.LoadAtCell<ByteElement, Whole>,
+                BytecodeTypeKind.I32 => width == 1 ? &ForgeStructs.LoadAtCell<IntElement, ByteWide> : &ForgeStructs.LoadAtCell<IntElement, Whole>,
+                BytecodeTypeKind.F32 => &ForgeStructs.LoadAtCell<SingleElement, Whole>,
+                BytecodeTypeKind.F64 => width == 4 ? &ForgeStructs.LoadAtReal<Single32> : &ForgeStructs.LoadAtReal<Double64>,
+                _ => width switch
                 {
                     4 => &ForgeStructs.LoadAt<Int32Wide>,
                     1 => &ForgeStructs.LoadAt<ByteWide>,
                     _ => &ForgeStructs.LoadAt<Whole>,
-                }, to, address, 0);
-            }
-
+                },
+            }, to, address, 0);
             return true;
         }
 
-        // A field instruction's Table: the field's name, for "was read through a null"
-        // Which struct locals can live in the frame, and where: a struct of plain fields (no struct inside)
-        // whose every use is reading or writing a field, copying it whole, passing it to a call (which
-        // copies it, or reads it in place for a struct's own method) or returning it (which copies it to
-        // the heap). Anything else — boxing it, taking a field's address, keeping it as a value — leaves it
-        // on the heap. The blocks go after the slots; the words they take.
+        // Structs kept in the frame, each where its block starts: a local of a struct type, or one just made, whose every
+        // use is reading or writing what is in it, copying it whole, passing it to a call (which copies it, or reads it in
+        // place for a struct's own method), boxing it (a copy) or returning it (a copy on the heap). Anything else leaves it
+        // on the heap. A struct inside one is in its block, so the same is asked of every register one is read into. The
+        // blocks go after the slots; the words they take.
         private int FindFrameStructs(int first)
         {
-            if (function.Blocks.Count == 0)
-            {
-                return 0;
-            }
-
-            // The registers calls leave a struct in (a register is written once)
+            var candidates = new SortedDictionary<int, TypeSymbol>();
             foreach (BytecodeBlock block in function.Blocks)
             {
                 foreach (BytecodeInstruction ip in CodeOf(block))
                 {
-                    if (ip.Op is Op.Call or Op.CallVirt or Op.CallIface or Op.Invoke && ip.HasResult && !ip.ResultIsSlot
-                        && ip.Type.Kind == BytecodeTypeKind.Struct && !_slotOfRegister.ContainsKey(ip.Result))
+                    int key;
+                    TypeSymbol type;
+                    if (ip.Op == Op.Alloca && ip.Type is { Kind: BytecodeTypeKind.Struct, Aggregate: { } local } && _slotOfRegister.TryGetValue(ip.Result, out int slot))
                     {
-                        _structResults.Add(ip.Result);
+                        (key, type) = (slot, local);
                     }
-                }
-            }
-
-            // A struct's `new` with no constructor after it: a register read once, by the copy into a local
-            var news = new Dictionary<int, TypeSymbol>();
-            var reads = new Dictionary<int, int>();
-            var copiedInto = new Dictionary<int, int>();
-            foreach (BytecodeBlock block in function.Blocks)
-            {
-                foreach (BytecodeInstruction ip in CodeOf(block))
-                {
-                    if (ip.Op == Op.New && ip.HasResult && !ip.ResultIsSlot && ip.Symbol is TypeSymbol { AggregateKind: AggregateKind.Struct } made
-                        && !_slotOfRegister.ContainsKey(ip.Result))
+                    else if (ip.Op == Op.New && ip.HasResult && !ip.ResultIsSlot && ip.Symbol is TypeSymbol { AggregateKind: AggregateKind.Struct } made)
                     {
-                        news[ip.Result] = made;
+                        (key, type) = (~ip.Result, made);
+                    }
+                    else
+                    {
+                        continue;
                     }
 
-                    for (int k = 0; k < ip.Args.Length; k++)
-                    {
-                        if (ip.Args[k].Kind != OperandKind.Register) continue;
-                        reads[ip.Args[k].Index] = reads.GetValueOrDefault(ip.Args[k].Index) + 1;
-                        if (ip.Op == Op.StructStore && k == 1 && ip.Args.Length == 2 && SlotOf(ip.Args[0]) is int into)
-                        {
-                            copiedInto[ip.Args[k].Index] = into;
-                        }
-                    }
-                }
-            }
-
-            var zeroNews = new Dictionary<int, int>();
-            foreach ((int register, TypeSymbol made) in news)
-            {
-                if (reads.GetValueOrDefault(register) == 1 && copiedInto.TryGetValue(register, out int into)) zeroNews[register] = into;
-            }
-
-            var candidates = new Dictionary<int, TypeSymbol>();
-            foreach (BytecodeInstruction ip in CodeOf(function.Blocks[0]))
-            {
-                if (ip.Op != Op.Alloca)
-                {
-                    break;
-                }
-
-                if (ip.Type is { Kind: BytecodeTypeKind.Struct, Aggregate: { } type } && _slotOfRegister.TryGetValue(ip.Result, out int slot)
-                    && !RuntimeLayout.Of(type).HasStructFields)
-                {
-                    candidates[slot] = type;
+                    if (!RuntimeLayout.IsPlain(type) || RuntimeLayout.Of(type).Size > LargestKept) continue;
+                    candidates[key] = type;
+                    if (key >= 0) _localStructs[key] = type;
                 }
             }
 
@@ -2843,9 +3049,8 @@ public static unsafe class ForgeCompiler
                 return 0;
             }
 
+            FindParts(candidates);
             var addressed = new HashSet<int>();
-            var refused = new HashSet<int>();
-            var loaded = new Dictionary<int, int>();
             foreach (BytecodeBlock block in function.Blocks)
             {
                 foreach (BytecodeInstruction ip in CodeOf(block))
@@ -2855,177 +3060,339 @@ public static unsafe class ForgeCompiler
                         continue;
                     }
 
+                    // Given a struct as it is, not a copy of it: it holds that one from here on
+                    if (ip.HasResult && ip.ResultIsSlot) candidates.Remove(ip.Result);
+
+                    bool called = ip.Op is Op.Call or Op.CallVirt or Op.CallIface or Op.Invoke;
                     for (int k = 0; k < ip.Args.Length; k++)
                     {
-                        if (SlotOf(ip.Args[k]) is not int slot || !candidates.ContainsKey(slot))
+                        BytecodeOperand operand = ip.Args[k];
+                        int key;
+                        bool isKept, isPointed;
+                        if (operand.Kind == OperandKind.Register && _partAddresses.TryGetValue(operand.Index, out var address))
+                        {
+                            key = address.Key;
+                            isPointed = called;
+                            isKept = called || ip.Op switch
+                            {
+                                Op.Load => address.Struct is null || IsPart(ip),
+                                Op.Store => k == 1 && address.Struct is null,
+                                Op.StructStore => k == 0 && address.Struct is not null,
+                                _ => false,
+                            };
+                        }
+                        else if (PartOf(operand) is { } part && candidates.ContainsKey(part.Key))
+                        {
+                            key = part.Key;
+                            isPointed = called || ip.Op is Op.Box or Op.StringOf || (ip.Op == Op.StructStore && k == 1 && ToOpenStatic(ip));
+                            isKept = isPointed || ip.Op switch
+                            {
+                                Op.Load => IsPart(ip),
+                                Op.FieldLoad => ip.Type.Kind != BytecodeTypeKind.Struct || IsPart(ip),
+                                Op.FieldAddr => ip.HasResult && !ip.ResultIsSlot && _partAddresses.ContainsKey(ip.Result),
+                                Op.FieldStore => k == 0,
+                                Op.StructStore => true,
+
+                                // One made to be handed back is made on the heap
+                                Op.Ret => key >= 0 || part.Offset > 0,
+                                _ => false,
+                            };
+                        }
+                        else
                         {
                             continue;
                         }
 
-                        switch (ip.Op)
-                        {
-                            case Op.FieldLoad or Op.FieldStore when k == 0:
-                                break;
-
-                            // Read whole into a register: the struct's address (it is kept where it can be pointed
-                            // at), the register then used only below
-                            case Op.Load when k == 0 && ip.HasResult && !ip.ResultIsSlot && !_slotOfRegister.ContainsKey(ip.Result):
-                                loaded[ip.Result] = slot;
-                                addressed.Add(slot);
-                                break;
-                            case Op.StructStore:
-                                {
-                                    // Field by field when the other side is kept too, or (into a kept one)
-                                    // a parameter or a call's result; through the struct's address otherwise
-                                    BytecodeOperand other = ip.Args[1 - k];
-                                    bool inline = k == 0
-                                        ? (SlotOf(other) is int source && candidates.ContainsKey(source)) || IsStructParameter(other) || IsStructResult(other)
-                                            || (other.Kind == OperandKind.Register && zeroNews.ContainsKey(other.Index))
-                                        : SlotOf(other) is int into && candidates.ContainsKey(into);
-                                    if (!inline)
-                                    {
-                                        addressed.Add(slot);
-                                    }
-
-                                    break;
-                                }
-
-                            case Op.Call or Op.CallVirt or Op.CallIface or Op.Invoke:
-                                addressed.Add(slot);
-                                break;
-
-                            // Returned: copied to the heap from where it is (Materialize reads its fields
-                            // in place; compiled code hands them back as values)
-                            case Op.Ret:
-                                break;
-                            default:
-                                refused.Add(slot);
-                                break;
-                        }
+                        if (!isKept) candidates.Remove(key);
+                        if (isPointed) addressed.Add(key);
                     }
                 }
             }
 
-            // A struct's address read into a register must not outlive the frame: the register is used as the local
-            // is (its fields read and written, copied from or into, passed to a call, returned as a copy). Kept
-            // anywhere or boxed, the struct goes back to the heap
-            if (loaded.Count > 0)
+            int words = 0;
+            foreach ((int key, TypeSymbol type) in candidates)
             {
-                foreach (BytecodeBlock block in function.Blocks)
-                {
-                    foreach (BytecodeInstruction ip in CodeOf(block))
-                    {
-                        for (int k = 0; k < ip.Args.Length; k++)
-                        {
-                            if (ip.Args[k].Kind != OperandKind.Register || !loaded.TryGetValue(ip.Args[k].Index, out int slot)) continue;
-                            bool inPlace = ip.Op switch
-                            {
-                                Op.FieldLoad or Op.FieldStore => k == 0,
-                                Op.StructStore => ip.Args.Length == 2,
-                                Op.Call or Op.CallVirt or Op.CallIface or Op.Invoke or Op.Ret => true,
-                                _ => false,
-                            };
-                            if (!inPlace) refused.Add(slot);
-                        }
-                    }
-                }
+                bool isAddressed = addressed.Contains(key);
+                _frameStructs[key] = (first + words, type, isAddressed);
+                words += 1 + (isAddressed ? ForgeCells.WordsOf(BytesOf(type)) : ValuesOf(type));
             }
 
-            // A copy between two kept structs is field by field only while both stay kept: one that is
-            // refused makes the copy go through the other's address
-            bool changed = true;
-            while (changed)
+            return words;
+        }
+
+        // A struct of more words than this is on the heap: a frame is cleared and entered at every call
+        private const int LargestKept = 128;
+
+        // The registers that are a struct that may be kept, or one inside it, or the address of something in it
+        private void FindParts(SortedDictionary<int, TypeSymbol> candidates)
+        {
+            for (bool changed = true; changed;)
             {
                 changed = false;
                 foreach (BytecodeBlock block in function.Blocks)
                 {
                     foreach (BytecodeInstruction ip in CodeOf(block))
                     {
-                        if (ip.Op != Op.StructStore || ip.Args.Length < 2
-                            || SlotOf(ip.Args[0]) is not int into || SlotOf(ip.Args[1]) is not int from)
+                        if (ip.Op is not (Op.Load or Op.FieldLoad or Op.FieldAddr or Op.New) || !ip.HasResult || ip.ResultIsSlot
+                            || _parts.ContainsKey(ip.Result) || _partAddresses.ContainsKey(ip.Result))
                         {
                             continue;
                         }
 
-                        bool intoKept = candidates.ContainsKey(into) && !refused.Contains(into);
-                        bool fromKept = candidates.ContainsKey(from) && !refused.Contains(from);
-                        if (intoKept && !fromKept && addressed.Add(into))
+                        if (ip.Op == Op.New)
                         {
-                            changed = true;
+                            if (!candidates.TryGetValue(~ip.Result, out TypeSymbol? made)) continue;
+                            _parts[ip.Result] = (~ip.Result, 0, made);
+                        }
+                        else if (ip.Op == Op.Load && ip.Args[0].Kind == OperandKind.Register
+                            && _partAddresses.TryGetValue(ip.Args[0].Index, out var address))
+                        {
+                            if (address.Struct is not { } held) continue;
+                            _parts[ip.Result] = (address.Key, address.Word, held);
+                        }
+                        else if (ip.Args.Length == 0 || PartOf(ip.Args[0]) is not { } part || !candidates.ContainsKey(part.Key))
+                        {
+                            continue;
+                        }
+                        else if (ip.Op == Op.Load)
+                        {
+                            _parts[ip.Result] = part;
+                        }
+                        else if (FieldWord(ip) is not int word)
+                        {
+                            continue;
+                        }
+                        else
+                        {
+                            TypeSymbol? inside = RuntimeLayout.PlainStruct(((FieldSymbol)ip.Symbol!).Type);
+                            int at = part.Offset + (inside is null ? word : word - 1);
+                            if (ip.Op == Op.FieldAddr) _partAddresses[ip.Result] = (part.Key, at, inside);
+                            else if (inside is not null) _parts[ip.Result] = (part.Key, at, inside);
+                            else continue;
                         }
 
-                        if (fromKept && !intoKept && addressed.Add(from))
-                        {
-                            changed = true;
-                        }
+                        changed = true;
                     }
                 }
             }
-
-            int words = 0;
-            foreach ((int slot, TypeSymbol type) in candidates.OrderBy(c => c.Key))
-            {
-                if (refused.Contains(slot))
-                {
-                    continue;
-                }
-
-                int fields = RuntimeLayout.Of(type).Shapes.Length;
-                _frameStructs[slot] = (first + words, fields, type, addressed.Contains(slot));
-                words += 1 + fields;
-            }
-
-            // A register read from a kept struct is that struct from here on (its word holds the block's address)
-            foreach ((int register, int slot) in loaded)
-            {
-                if (_frameStructs.ContainsKey(slot)) _loadedStructs[register] = slot;
-            }
-
-            // Only into a struct that stays in the frame, and one of the type made (else the copy reads a real object)
-            foreach ((int register, int into) in zeroNews)
-            {
-                if (_frameStructs.TryGetValue(into, out var kept) && ReferenceEquals(kept.Type, news[register])) _zeroNews[register] = into;
-            }
-
-            return words;
         }
 
-        // The struct kept in the frame an operand names, if it names one
-        private (int Base, int Fields, TypeSymbol Type, bool Addressed)? FrameStructOf(in BytecodeOperand operand)
-            => SlotOf(operand) is int slot && _frameStructs.TryGetValue(slot, out var kept) ? kept : null;
+        private bool IsPart(BytecodeInstruction ip) => ip.HasResult && !ip.ResultIsSlot && _parts.ContainsKey(ip.Result);
 
-        // The slot an operand names: the slot itself, or the register its alloca made
-        private int? SlotOf(in BytecodeOperand operand) => operand.Kind switch
+        private bool ToOpenStatic(BytecodeInstruction ip) => ip.Args[0].Kind == OperandKind.Register && _openStatics.Contains(ip.Args[0].Index);
+
+        // A field of a kept struct is a word of this frame: what only reads it reads it there, as long as nothing writes it
+        // before the last of them, and what is worked out only to be put in it is worked out there, as long as nothing looks
+        // at it before it is put
+        private void FindInPlace()
         {
-            OperandKind.Slot => operand.Index,
-            OperandKind.Register when _slotOfRegister.TryGetValue(operand.Index, out int slot) => slot,
-            OperandKind.Register when _loadedStructs.TryGetValue(operand.Index, out int loaded) => loaded,
-            _ => null,
+            foreach (BytecodeBlock block in function.Blocks)
+            {
+                BytecodeInstruction[] code = CodeOf(block);
+                for (int i = 0; i < code.Length; i++)
+                {
+                    BytecodeInstruction ip = code[i];
+                    if (ip.Op != Op.FieldLoad || !ip.HasResult || ip.ResultIsSlot || ip.Type.Kind == BytecodeTypeKind.Struct
+                        || FrameStructOf(ip.Args[0]) is not { } kept || FieldWord(ip) is not int field)
+                    {
+                        continue;
+                    }
+
+                    int word = kept.Base + field;
+                    int last = LastRead(ip.Result, block);
+                    bool isSame = last > i;
+                    for (int k = i + 1; isSame && k <= last; k++) isSame = !Touches(code[k], word, reads: false);
+                    if (isSame) _inPlace[ip.Result] = word;
+                }
+
+                for (int at = 1; at < code.Length; at++)
+                {
+                    BytecodeInstruction store = code[at];
+                    if (store.Op != Op.FieldStore || store.Args[1].Kind != OperandKind.Register || _inPlace.ContainsKey(store.Args[1].Index)
+                        || FrameStructOf(store.Args[0]) is not { } kept || FieldWord(store) is not int field)
+                    {
+                        continue;
+                    }
+
+                    int word = kept.Base + field;
+                    int made = at - 1;
+                    while (made >= 0 && !(code[made].HasResult && !code[made].ResultIsSlot && code[made].Result == store.Args[1].Index)
+                        && code[made].Unwind is null && !Touches(code[made], word, reads: true)) made--;
+                    if (made < 0 || code[made] is not { HasResult: true, ResultIsSlot: false, Unwind: null } maker || maker.Result != store.Args[1].Index
+                        || !WorksOutOnce(maker.Op) || maker.Type.Kind != store.Type.Kind || ReadsOf(maker) != 1 || LastRead(maker.Result, block) != at)
+                    {
+                        continue;
+                    }
+
+                    _inPlace[maker.Result] = word;
+                }
+            }
+        }
+
+        // What reads all its operands and then writes its result, at the width of its type
+        private static bool WorksOutOnce(Op op) => op is Op.Add or Op.Sub or Op.Mul or Op.AddReal or Op.SubReal or Op.MulReal or Op.DivReal;
+
+        // The last instruction of a block that reads a register, or -1 when another block reads it
+        private int LastRead(int register, BytecodeBlock block)
+        {
+            int last = -1;
+            if (!_readSites.TryGetValue((OperandKind.Register, register), out var sites)) return last;
+            foreach ((BytecodeBlock where, int at) in sites)
+            {
+                if (!ReferenceEquals(where, block)) return -1;
+                last = Math.Max(last, at);
+            }
+
+            return last;
+        }
+
+        // Whether every word of a kept struct is written after here, in this block, before any is read: no zero is ever seen
+        private bool IsFilled(int key, int start, TypeSymbol type, BytecodeInstruction[] code, int at)
+        {
+            var empty = Enumerable.Range(start + 1, ValuesOf(type)).ToHashSet();
+            for (; empty.Count > 0; at++)
+            {
+                if (at == code.Length) return false;
+                BytecodeInstruction ip = code[at];
+                if (ip.Op == Op.Alloca) continue;
+                if (ip.Unwind is not null || (ip.Op == Op.New && ip.HasResult && !ip.ResultIsSlot && ~ip.Result == key)) return false;
+                int written = -1;
+                if (ip.Op == Op.StructStore && PartOf(ip.Args[0]) is { Offset: 0 } whole && whole.Key == key)
+                {
+                    return PartOf(ip.Args[1])?.Key != key;
+                }
+
+                if (ip.Op == Op.FieldStore && FrameStructOf(ip.Args[0]) is { } into && FieldWord(ip) is int field) written = into.Base + field;
+                else if (ip.HasResult && !ip.ResultIsSlot && WorksOutOnce(ip.Op) && _inPlace.TryGetValue(ip.Result, out int made)) written = made;
+
+                foreach (int word in empty)
+                {
+                    if (word != written && Touches(ip, word, reads: true)) return false;
+                }
+
+                foreach (BytecodeOperand operand in ip.Args)
+                {
+                    if (operand.Kind == OperandKind.Register && _inPlace.TryGetValue(operand.Index, out int read) && empty.Contains(read)
+                        && !(ip.Op == Op.FieldStore && read == written)) return false;
+                }
+
+                empty.Remove(written);
+            }
+
+            return true;
+        }
+
+        // Whether an instruction may write a word of a kept struct (or read it, when that is asked too)
+        private bool Touches(BytecodeInstruction ip, int word, bool reads)
+        {
+            if (ip.Op == Op.New && ip.HasResult && !ip.ResultIsSlot && Holds(~ip.Result, word)) return true;
+            bool called = ip.Op is Op.Call or Op.CallVirt or Op.CallIface or Op.CallDelegate or Op.Invoke or Op.DynamicCall or Op.DynamicInvoke;
+            for (int k = 0; k < ip.Args.Length; k++)
+            {
+                BytecodeOperand operand = ip.Args[k];
+                if (operand.Kind == OperandKind.Register && _partAddresses.TryGetValue(operand.Index, out var address) && Holds(address.Key, word)) return true;
+                if (operand.Kind == OperandKind.Register && _inPlace.TryGetValue(operand.Index, out int there) && there == word && reads) return true;
+                if (PartOf(operand) is not { } part || !Holds(part.Key, word)) continue;
+
+                // Another field of it, or a struct inside it read into a register, is nothing to this one
+                if (ip.Op is Op.FieldLoad or Op.FieldStore && k == 0 && ip.Type.Kind != BytecodeTypeKind.Struct)
+                {
+                    if (FieldWord(ip) is int field && _frameStructs[part.Key].Base + part.Offset + field == word && (reads || ip.Op == Op.FieldStore)) return true;
+                }
+                else if (ip.Op is Op.StructStore)
+                {
+                    if (k == 0 || reads) return true;
+                }
+                else if (ip.Op is not (Op.Load or Op.FieldLoad or Op.FieldAddr) && (called || reads))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool Holds(int key, int word)
+            => _frameStructs.TryGetValue(key, out var kept) && !kept.Addressed && word >= kept.Base && word < kept.Base + RuntimeLayout.Of(kept.Type).Size;
+
+        // The struct that may be kept an operand names, and where in it: a local (the slot itself, or the register its
+        // alloca made), or a register one was read into
+        private (int Key, int Offset, TypeSymbol Type)? PartOf(in BytecodeOperand operand)
+        {
+            if (operand.Kind == OperandKind.Register && _parts.TryGetValue(operand.Index, out var part)) return part;
+            int slot = operand.Kind == OperandKind.Slot ? operand.Index
+                : operand.Kind == OperandKind.Register && _slotOfRegister.TryGetValue(operand.Index, out int own) ? own : -1;
+            return slot >= 0 && _localStructs.TryGetValue(slot, out TypeSymbol? type) ? (slot, 0, type) : null;
+        }
+
+        // The struct kept in the frame an operand names, if it names one: where its block starts
+        private (int Base, TypeSymbol Type)? FrameStructOf(in BytecodeOperand operand)
+            => PartOf(operand) is { } part && _frameStructs.TryGetValue(part.Key, out var kept) && !kept.Addressed ? (kept.Base + part.Offset, part.Type) : null;
+
+        // The kept struct a register is, by where its block starts
+        private int? KeptPart(BytecodeInstruction ip)
+            => IsPart(ip) && _parts[ip.Result] is var part && _frameStructs.TryGetValue(part.Key, out var kept) && !kept.Addressed ? kept.Base + part.Offset : null;
+
+        // The frame word an address is of, when it is one in a kept struct
+        private int? KeptWord(in BytecodeOperand operand)
+            => operand.Kind == OperandKind.Register && _partAddresses.TryGetValue(operand.Index, out var address)
+                && _frameStructs.TryGetValue(address.Key, out var kept) && !kept.Addressed ? kept.Base + address.Word : null;
+
+        // A struct made where it is kept, all zeros; false when it is not kept
+        private bool KeepStruct(int key, int to, BytecodeInstruction[] code, int at)
+        {
+            if (!_frameStructs.TryGetValue(key, out var kept))
+            {
+                return false;
+            }
+
+            if (!kept.Addressed && IsFilled(key, kept.Base, kept.Type, code, at + 1)) return true;
+
+            if (kept.Addressed) Emit(&ForgeStructs.FrameStruct, to, ForgeCells.WordsOf(BytesOf(kept.Type)), kept.Base, name: "kept struct");
+            else Emit(&ForgeStructs.FrameStructLocal, to, ValuesOf(kept.Type), kept.Base, name: "kept words");
+            return true;
+        }
+
+        // A struct or an object on the heap, the structs inside it made with it
+        private void NewStruct(TypeSymbol type, int to)
+        {
+            bool isDeep = ForgeStructStorage.Of(type).Nested.Count > 0;
+            Emit(isDeep ? &ForgeStructs.NewDeep : &ForgeOps.NewObject, to, 0, 1 + ForgeCells.WordsOf(BytesOf(type)), d: module.TypeId(type));
+        }
+
+        // The object a field is asked of, and how far into it what is asked is: the operand itself, or what it is inside
+        private (int Word, int Offset, FieldSymbol? First) Holder(in BytecodeOperand operand, int word)
+            => operand.Kind == OperandKind.Register && _insides.TryGetValue(operand.Index, out var inside) ? inside : (word, 0, null);
+
+        // How many bytes into an object the struct a field holds is, when it is in the object's own words
+        private static int? InsideOf(BytecodeInstruction ip)
+            => ip.Symbol is FieldSymbol { IsStatic: false } field && RuntimeLayout.PlainStruct(field.Type) is not null && FieldWord(ip) is not null
+                ? ForgeCells.OffsetOf(PlaceOf(ip)) - sizeof(ulong) : null;
+
+        // Whether a register is first read by a field of it, in this block, with nothing in between that does anything but
+        // work a number out: what its own instruction would have faulted with is then faulted with there
+        private bool IsReadNext(BytecodeInstruction ip)
+        {
+            BytecodeInstruction[] code = CodeOf(_current!);
+            for (int at = _at + 1; at < code.Length; at++)
+            {
+                BytecodeInstruction next = code[at];
+                if (next.Unwind != ip.Unwind) return false;
+                if (next.Op is Op.FieldLoad or Op.FieldStore && Reads(next.Args[0], ip)) return InsideOf(next) is null || !_whole.Contains(next.Result);
+                if (!WorksOutOnce(next.Op) && next.Op is not (Op.ConstInt or Op.ConstBool or Op.ConstFloat)) return false;
+            }
+
+            return false;
+        }
+
+        // A copy into a field of this type, narrowed as the field is
+        private static delegate*<ForgeInstruction*, ulong*, ForgeInstruction*> NarrowedCopy(BytecodeType type) => type.Kind switch
+        {
+            BytecodeTypeKind.I32 => &ForgeOps.Copy<Int32Wide>,
+            BytecodeTypeKind.I1 or BytecodeTypeKind.I8 => &ForgeOps.Copy<ByteWide>,
+            BytecodeTypeKind.F32 => &ForgeOps.CopyReal<Single32>,
+            _ => &ForgeOps.Copy<Whole>,
         };
-
-        // A register a call's struct result is in: an object the callee made, always there to be read
-        private bool IsStructResult(in BytecodeOperand operand)
-            => operand.Kind == OperandKind.Register && _structResults.Contains(operand.Index);
-
-        // A by-value struct parameter: the caller's struct, always there to be read
-        private bool IsStructParameter(in BytecodeOperand operand)
-            => operand.Kind == OperandKind.Parameter && !_addressParameters.Contains(operand.Index)
-                && operand.Index < function.ParameterTypes.Count && function.ParameterTypes[operand.Index].Kind == BytecodeTypeKind.Struct;
-
-        private static FieldSymbol[] FieldsOf(TypeSymbol type)
-        {
-            RuntimeLayout layout = RuntimeLayout.Of(type);
-            var fields = new FieldSymbol[layout.Shapes.Length];
-            foreach ((FieldSymbol field, int index) in layout.Indices)
-            {
-                if (index < fields.Length)
-                {
-                    fields[index] = field;
-                }
-            }
-
-            return fields;
-        }
 
         // The member an `any` is asked for, by its name's id
         private void NameDynamic(BytecodeInstruction ip)
@@ -3035,14 +3402,14 @@ public static unsafe class ForgeCompiler
             _code[^1] = made;
         }
 
-        private void NameField(BytecodeInstruction ip)
+        private void Name(FieldSymbol field)
         {
             Pending made = _code[^1];
-            made.Instruction.Table = (long*)(nint)ForgeExceptions.Name(((FieldSymbol)ip.Symbol!).Name);
+            made.Instruction.Table = (long*)(nint)ForgeExceptions.Name(field.Name);
             _code[^1] = made;
         }
 
-        // The word of an object a field is at: after the type id, at RuntimeLayout's index, which is the
+        // The word of an object a field is at: after the type id, where RuntimeLayout puts it, which is the
         // same in every class deriving from the one that declared it (a base's fields come first)
         private static int? FieldWord(BytecodeInstruction ip)
         {
@@ -3051,9 +3418,13 @@ public static unsafe class ForgeCompiler
                 return null;
             }
 
-            int index = RuntimeLayout.IndexOf(owner, field);
-            return index < 0 ? null : 1 + index;
+            int word = RuntimeLayout.WordOf(owner, field);
+            return word < 0 ? null : word;
         }
+
+        // Where a field is in memory, of an instruction FieldWord finds one for
+        private static int PlaceOf(BytecodeInstruction ip)
+            => ip.Symbol is FieldSymbol { Container: TypeSymbol owner } field ? RuntimeLayout.PlaceOf(owner, field) : -1;
 
         // A virtual or interface call: the callee found through the receiver's type id in a table of
         // every class's override (ForgeModule.DispatchTable)
@@ -3062,6 +3433,14 @@ public static unsafe class ForgeCompiler
             if (ip.Symbol is not MethodSymbol method || ip.Args.Length == 0)
             {
                 return Fail("a virtual call with no method");
+            }
+
+            // A struct says what it is here, not when it runs: the method is its class's own
+            if (StructOf(ip.Args[0]) is { } held && RuntimeLayout.IsPlain(held))
+            {
+                if (module.Override(held, method) is not { } own) return Fail($"a call of '{method.Name}' on a struct that has none");
+                ForgeCallee* callee = module.Prepare(own, out string? why);
+                return callee == null ? Fail($"a call to {own.Name} ({why})") : LowerSite(ip, callee, null, 0, own.ReturnType, own.Name);
             }
 
             // A method the runtime implements: an override if the object's class has one, else its own
@@ -3141,6 +3520,7 @@ public static unsafe class ForgeCompiler
                 4 => &ForgeBulk.Fill<uint>,
                 _ => &ForgeBulk.Fill<ulong>,
             };
+            ForgeHandlers.Library(handler);
             Emit(handler, Destination(ip, out _, out _), source, value);
             Pending made = _code[^1];
             made.Instruction.D = element.Kind == BytecodeTypeKind.F32 ? 1 : 0;
@@ -3178,6 +3558,7 @@ public static unsafe class ForgeCompiler
                 (true, _) => &ForgeBulk.Slice<BulkLongCopy>,
                 _ => &ForgeBulk.Concat<BulkLongCopy>,
             };
+            ForgeHandlers.Library(handler);
             Emit(handler, Destination(ip, out _, out _), source, other, d: end);
             Pending made = _code[^1];
             made.Instruction.Table = (long*)(nuint)ForgeArrays.Info(declared);
@@ -3211,6 +3592,7 @@ public static unsafe class ForgeCompiler
                 return false;
             }
 
+            ForgeHandlers.Library(handler);
             Emit(handler, to, Word(args[0]), args.Length > 1 ? Word(args[1]) : 0);
             Pending made = _code[^1];
             made.Instruction.Table = table;

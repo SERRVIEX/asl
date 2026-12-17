@@ -8,7 +8,8 @@ use crate::forge::sweeper::Sweeper;
 /// a word with its length in UTF-16 units, then the units. UTF-16 rather than code points because the
 /// interpreter's strings are host strings: `Length` and indexing count code points, while
 /// `Substring`, `IndexOf` and the rest count units, and keeping the same units keeps every one
-/// of those answers the same — and lets the host's span routines run straight over this memory.
+/// of those answers the same — and lets the host's span routines run straight over this memory. The length is the
+/// low half of its word; the high half keeps the text's hash once something asked for it.
 ///
 /// A null string reads as empty where the interpreter reads it so (joining, comparing to text), and is a
 /// fault where it faults (its length, an index into it).
@@ -126,7 +127,7 @@ impl ForgeStrings {
 
     /// The units of a reserved string, to be filled.
     pub unsafe fn units_mut<'a>(text: *mut u64) -> &'a mut [u16] {
-        std::slice::from_raw_parts_mut(text.add(2) as *mut u16, *text.add(1) as usize)
+        std::slice::from_raw_parts_mut(text.add(2) as *mut u16, *text.add(1) as u32 as usize)
     }
 
     /// Counts the code points of a filled string into its header.
@@ -145,7 +146,7 @@ impl ForgeStrings {
     /// Commit a known code-point count without scanning the UTF-16 payload again.
     #[inline]
     pub(super) unsafe fn finish_counted(text: *mut u64, count: usize) {
-        debug_assert!(count <= *text.add(1) as usize);
+        debug_assert!(count <= *text.add(1) as u32 as usize);
         // Preserve the collector's owner and size class above the kind and count.
         *text = (*text & !0xFFFFFFFFFFu64) | Sweeper::header(Sweeper::KIND_STRING, count as u32 as u64);
     }
@@ -168,7 +169,7 @@ impl ForgeStrings {
         if text.is_null() {
             &[]
         } else {
-            std::slice::from_raw_parts(text.add(2) as *const u16, *text.add(1) as usize)
+            std::slice::from_raw_parts(text.add(2) as *const u16, *text.add(1) as u32 as usize)
         }
     }
 
@@ -263,12 +264,47 @@ impl ForgeStrings {
     pub unsafe fn hash(text: *mut u64) -> i32 {
         // FNV-1a over the UTF-16 units: the same text hashes the same in every process (the runtime's
         // own string hash is randomized per process, so a hash kept anywhere would not survive a restart)
-        let mut hash: u32 = 2166136261;
+        // Worked out once for a string: kept above its length (0 for not yet)
+        let mut hash = (*text.add(1) >> 32) as u32;
+        if hash != 0 {
+            return hash as i32;
+        }
+
+        hash = 2166136261;
         for &unit in ForgeStrings::span(text) {
             hash = (hash ^ unit as u32).wrapping_mul(16777619);
         }
 
+        *text.add(1) |= (hash as u64) << 32;
         hash as i32
+    }
+
+    /// Whether two strings (neither null) hold the same text.
+    pub unsafe fn same(left: *mut u64, right: *mut u64) -> bool {
+        if left == right {
+            return true;
+        }
+
+        let (a, b) = (*left.add(1), *right.add(1));
+        if a as u32 != b as u32 || (a >> 32 != b >> 32 && a >> 32 != 0 && b >> 32 != 0) {
+            return false;
+        }
+
+        // A word at a time (a name is two or three), the last one's units only
+        let units = a as u32 as usize;
+        if units > 64 {
+            return ForgeStrings::span(left) == ForgeStrings::span(right);
+        }
+
+        let whole = 2 + (units >> 2);
+        for i in 2..whole {
+            if *left.add(i) != *right.add(i) {
+                return false;
+            }
+        }
+
+        let rest = units & 3;
+        rest == 0 || (*left.add(whole) ^ *right.add(whole)) << (64 - rest * 16) == 0
     }
 }
 

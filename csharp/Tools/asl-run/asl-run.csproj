@@ -9,6 +9,10 @@
     <InvariantGlobalization>false</InvariantGlobalization>
     <RootNamespace>ASL.Run</RootNamespace>
   </PropertyGroup>
+  <!-- The functions compiled ahead of time (written by its aot option), built in when the AOT property names the file -->
+  <ItemGroup Condition="'$(AOT)' != ''">
+    <Compile Include="$(AOT)" Link="Compiled.cs" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../ASL.csproj" />
   </ItemGroup>

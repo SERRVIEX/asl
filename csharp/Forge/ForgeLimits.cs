@@ -231,7 +231,7 @@ internal static unsafe class ForgeLimits
         var context = (ForgeContext*)f[ForgeStack.ContextWord];
         if (--context->Countdown <= 0)
         {
-            Look(context, f);
+            Look(context, (ForgeCallee*)f[ForgeStack.CalleeWord]);
         }
     }
 
@@ -241,7 +241,7 @@ internal static unsafe class ForgeLimits
     {
         var context = (ForgeContext*)f[ForgeStack.ContextWord];
         context->Countdown -= ticks;
-        if (context->Countdown <= 0) Look(context, f);
+        if (context->Countdown <= 0) Look(context, (ForgeCallee*)f[ForgeStack.CalleeWord]);
     }
 
     /// <summary>A host function came back to a script: the clock is looked at on the next tick (a slow host
@@ -263,10 +263,11 @@ internal static unsafe class ForgeLimits
     // A sixty-fourth of the limit, at least 64 KB
     private static long Slack(long limit) => Math.Max(64L << 10, limit / 64);
 
-    private static void Look(ForgeContext* context, ulong* f)
+    /// <summary>Looks at the clock and the cancel, for the function that is running.</summary>
+    internal static void Look(ForgeContext* context, ForgeCallee* callee)
     {
         context->Countdown = Ticks;
-        int owner = ((ForgeCallee*)f[ForgeStack.CalleeWord])->Owner;
+        int owner = callee->Owner;
         OwnerPage state = Page(owner);
         OwnerPage caller = Page(context->Owner);
         int index = owner & PageMask;

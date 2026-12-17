@@ -16,6 +16,7 @@ use crate::forge::forge_exceptions::ForgeExceptions;
 use crate::forge::forge_gate::ForgeGate;
 use crate::forge::forge_instance::ForgeInstance;
 use crate::forge::forge_library::ForgeLibrary;
+use crate::forge::forge_limits::ForgeLimits;
 use crate::forge::forge_module::ForgeModule;
 use crate::forge::forge_roots::ForgeRoots;
 use crate::forge::forge_runtime::{ForgeCallee, ForgeStack};
@@ -144,7 +145,7 @@ impl ForgeScript {
         // tool wants it, the bytecode too, once Forge has lowered all of it
         compilation.release();
         if !options.keep_bytecode {
-            forge.lower_all();
+            forge.lower_all(false);
             for function in module.functions.iter() {
                 if !forge.is_dynamic_entry(function) {
                     function.borrow_mut().release_code();
@@ -157,7 +158,7 @@ impl ForgeScript {
 
     /// Lowers every function now (a program's scripts, before their bytecode goes).
     pub(crate) fn lower_all(&self) {
-        self.forge.lower_all();
+        self.forge.lower_all(false);
     }
 
     /// Whether a function is called by name through an `any`, so its bytecode stays.
@@ -433,6 +434,10 @@ impl ASLScript for ForgeScript {
 
     fn shared_value(&self, id: i32) -> f64 {
         ForgeLibrary::shared_value_of(self.forge.owner(), id)
+    }
+
+    fn memory_held(&self) -> i64 {
+        ForgeLimits::held_by(self.forge.owner())
     }
 
     fn animation_ended(&self, callback: i32, finished: bool) {

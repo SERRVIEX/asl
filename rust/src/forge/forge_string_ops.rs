@@ -79,15 +79,34 @@ fn hash_of_long(value: u64) -> i32 {
     (value as i32) ^ ((value >> 32) as i32)
 }
 
+// Copies a piece of a text: most are a few letters, not worth a call
+#[inline(always)]
+unsafe fn put(to: *mut u16, piece: &[u16]) {
+    let (from, count) = (piece.as_ptr(), piece.len());
+    if count > 8 {
+        std::ptr::copy_nonoverlapping(from, to, count);
+    } else if count >= 4 {
+        let last = (from.add(count - 4) as *const u64).read_unaligned();
+        (to as *mut u64).write_unaligned((from as *const u64).read_unaligned());
+        (to.add(count - 4) as *mut u64).write_unaligned(last);
+    } else {
+        for i in 0..count {
+            *to.add(i) = *from.add(i);
+        }
+    }
+}
+
 impl ForgeStringOps {
     // ---- instructions ------------------------------------------------------------------------
 
+    #[inline(never)]
     pub unsafe fn concat(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::concat_words::<false>(ip, f, &[(*ip).b, (*ip).c])
     }
 
     /// The compiler stores B frame offsets in text order. A negative offset encodes an integer
     /// as `!slot`, all other slots contain strings. The table belongs to the module.
+    #[inline(never)]
     pub unsafe fn concat_many(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         debug_assert!((*ip).b > 0 && !(*ip).table.is_null());
         let words = std::slice::from_raw_parts((*ip).table.cast::<i32>(), (*ip).b as usize);
@@ -134,7 +153,7 @@ impl ForgeStringOps {
                 points -= 1;
             }
             let start = end - piece.len();
-            units[start..end].copy_from_slice(piece);
+            put(units.as_mut_ptr().add(start), piece);
             end = start;
         }
         debug_assert_eq!(end, 0);
@@ -144,6 +163,7 @@ impl ForgeStringOps {
     }
 
     // Equal as text; two nulls are equal, a null and any text (even empty) are not
+    #[inline(never)]
     pub unsafe fn equal(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::equal_then::<Any>(ip, f)
     }
@@ -154,6 +174,7 @@ impl ForgeStringOps {
         N::go(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn not_equal(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::not_equal_then::<Any>(ip, f)
     }
@@ -164,6 +185,7 @@ impl ForgeStringOps {
         N::go(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn length(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::s(f, (*ip).b);
         if text.is_null() {
@@ -174,6 +196,7 @@ impl ForgeStringOps {
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn index(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::s(f, (*ip).b);
         let index = w!(f, (*ip).c) as i64;
@@ -195,6 +218,7 @@ impl ForgeStringOps {
     }
 
     // The code points of a string, as an int array; a null gives an empty one
+    #[inline(never)]
     pub unsafe fn to_chars(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::s(f, (*ip).b);
         let count = if text.is_null() { 0 } else { ForgeStrings::code_points(text) };
@@ -222,6 +246,7 @@ impl ForgeStringOps {
     }
 
     // A string of an int array's code points; one outside Unicode reads as the replacement character
+    #[inline(never)]
     pub unsafe fn from_chars(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let array = w!(f, (*ip).b) as *mut u64;
         let mut text = String::new();
@@ -243,11 +268,13 @@ impl ForgeStringOps {
 
     // ---- text of a value (StringOf) -----------------------------------------------------------
 
+    #[inline(never)]
     pub unsafe fn of_long(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = ForgeStrings::of_long(f, w!(f, (*ip).b) as i64) as u64;
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn of_bool(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         // The two answers are constants: C and D are their words
         w!(f, (*ip).a) = if w!(f, (*ip).b) != 0 { w!(f, (*ip).c) } else { w!(f, (*ip).d) };
@@ -255,6 +282,7 @@ impl ForgeStringOps {
     }
 
     // A string as itself; none reads as "null" (C is that constant's word)
+    #[inline(never)]
     pub unsafe fn of_string(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = if w!(f, (*ip).b) != 0 { w!(f, (*ip).b) } else { w!(f, (*ip).c) };
         ForgeInstruction::next(ip.add(1), f)
@@ -262,6 +290,7 @@ impl ForgeStringOps {
 
     // ToString of a reference: a string is itself, none is "null" (D); an object's own text is not
     // made here yet, so it is the interpreter's
+    #[inline(never)]
     pub unsafe fn to_string_of_reference(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let block = Self::s(f, (*ip).b);
         if block.is_null() {
@@ -283,6 +312,7 @@ impl ForgeStringOps {
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn of_char(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let code = w!(f, (*ip).b) as i64;
         if !(0..=0x10FFFF).contains(&code) || (0xD800..=0xDFFF).contains(&code) {
@@ -293,12 +323,14 @@ impl ForgeStringOps {
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn of_real(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = RuntimeRules::text_of_real(f64::from_bits(w!(f, (*ip).b)));
         w!(f, (*ip).a) = ForgeStrings::make(f, text) as u64;
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn of_single(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = RuntimeRules::text_of_single(f64::from_bits(w!(f, (*ip).b)) as f32);
         w!(f, (*ip).a) = ForgeStrings::make(f, text) as u64;
@@ -306,6 +338,7 @@ impl ForgeStringOps {
     }
 
     // An enum's member name, from a table of [count][value, name]..., or its number
+    #[inline(never)]
     pub unsafe fn of_enum(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = w!(f, (*ip).b) as i64;
         let table = (*ip).table;
@@ -322,14 +355,17 @@ impl ForgeStringOps {
 
     // ---- intrinsics -----------------------------------------------------------------------------
 
+    #[inline(never)]
     pub unsafe fn to_upper(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::cased_copy(ip, f, true)
     }
 
+    #[inline(never)]
     pub unsafe fn to_lower(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::cased_copy(ip, f, false)
     }
 
+    #[inline(never)]
     pub unsafe fn trim(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = ForgeStrings::span(Self::s(f, (*ip).b));
         let mut from = 0;
@@ -348,6 +384,7 @@ impl ForgeStringOps {
 
     // Counted in UTF-16 units, clamped as the interpreter clamps
     // Indices are code points, as Length and CharAt count them: "🌾x".Substring(1, 1) is "x"
+    #[inline(never)]
     pub unsafe fn substring(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let source = Self::s(f, (*ip).b);
         let text = ForgeStrings::span(source);
@@ -365,6 +402,7 @@ impl ForgeStringOps {
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn index_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let source = Self::s(f, (*ip).b);
         let text = ForgeStrings::span(source);
@@ -376,24 +414,28 @@ impl ForgeStringOps {
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn contains(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let found = find(ForgeStrings::span(Self::s(f, (*ip).b)), ForgeStrings::span(Self::s(f, (*ip).c))).is_some();
         w!(f, (*ip).a) = if found { 1 } else { 0 };
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn starts_with(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let starts = ForgeStrings::span(Self::s(f, (*ip).b)).starts_with(ForgeStrings::span(Self::s(f, (*ip).c)));
         w!(f, (*ip).a) = if starts { 1 } else { 0 };
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn ends_with(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let ends = ForgeStrings::span(Self::s(f, (*ip).b)).ends_with(ForgeStrings::span(Self::s(f, (*ip).c)));
         w!(f, (*ip).a) = if ends { 1 } else { 0 };
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn replace(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut text = ForgeStrings::span(Self::s(f, (*ip).b));
         let old = ForgeStrings::span(Self::s(f, (*ip).c));
@@ -422,6 +464,7 @@ impl ForgeStringOps {
     }
 
     // separator.Join(parts): the receiver is the separator, the argument an array of strings
+    #[inline(never)]
     pub unsafe fn join(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let separator = ForgeStrings::span(Self::s(f, (*ip).b));
         let parts = w!(f, (*ip).c) as *mut u64;
@@ -444,6 +487,7 @@ impl ForgeStringOps {
     }
 
     // As the interpreter has it: the receiver is the separator, the argument the text split
+    #[inline(never)]
     pub unsafe fn split(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         // text.Split(separator)
         let text: Vec<u16> = ForgeStrings::span(Self::s(f, (*ip).b)).to_vec();
@@ -480,6 +524,7 @@ impl ForgeStringOps {
     }
 
     // By code point; outside the string (or a null) it is 0, as in the interpreter
+    #[inline(never)]
     pub unsafe fn char_at(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::s(f, (*ip).b);
         let index = w!(f, (*ip).c) as i64;
@@ -492,6 +537,7 @@ impl ForgeStringOps {
     }
 
     // ToString of a string is the string; of a number, its digits
+    #[inline(never)]
     pub unsafe fn identity(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = w!(f, (*ip).b);
         ForgeInstruction::next(ip.add(1), f)
@@ -499,6 +545,7 @@ impl ForgeStringOps {
 
     // Equals and GetHashCode of a reference: as text for strings, by identity for anything else
     // `7.equals(other)` with `other` an `any`: a number is equal to a box of the same value, as two boxes are
+    #[inline(never)]
     pub unsafe fn number_equals_box(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let right = Self::s(f, (*ip).c);
         let equal = Self::is_box(right) && *right.add(1) == w!(f, (*ip).b);
@@ -506,23 +553,30 @@ impl ForgeStringOps {
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn reference_equals(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
-        let left = Self::s(f, (*ip).b);
-        let right = Self::s(f, (*ip).c);
-        let equal = if ForgeStrings::is_string(left) && ForgeStrings::is_string(right) {
-            ForgeStrings::span(left) == ForgeStrings::span(right)
+        w!(f, (*ip).a) = Self::same_value(Self::s(f, (*ip).b), Self::s(f, (*ip).c)) as u64;
+        ForgeInstruction::next(ip.add(1), f)
+    }
+
+    pub(crate) unsafe fn same_value(left: *mut u64, right: *mut u64) -> bool {
+        if ForgeStrings::is_string(left) && ForgeStrings::is_string(right) {
+            ForgeStrings::same(left, right)
         } else if Self::is_box(left) && Self::is_box(right) {
             *left.add(1) == *right.add(1)
         } else {
             left == right
-        };
-        w!(f, (*ip).a) = if equal { 1 } else { 0 };
+        }
+    }
+
+    #[inline(never)]
+    pub unsafe fn reference_hash(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        w!(f, (*ip).a) = Self::hash_of(Self::s(f, (*ip).b)) as u64;
         ForgeInstruction::next(ip.add(1), f)
     }
 
-    pub unsafe fn reference_hash(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
-        let block = Self::s(f, (*ip).b);
-        let hash: i64 = if block.is_null() {
+    pub(crate) unsafe fn hash_of(block: *mut u64) -> i64 {
+        if block.is_null() {
             0
         } else if ForgeStrings::is_string(block) {
             ForgeStrings::hash(block) as i64
@@ -530,13 +584,12 @@ impl ForgeStringOps {
             hash_of_long(*block.add(1)) as i64
         } else {
             hash_of_long(block as u64) as i64
-        };
-        w!(f, (*ip).a) = hash as u64;
-        ForgeInstruction::next(ip.add(1), f)
+        }
     }
 
     // CompareTo of a reference: strings by their characters, boxed numbers by value, null first; an
     // object with no CompareTo of its own cannot be ordered
+    #[inline(never)]
     pub unsafe fn reference_compare(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let left = Self::s(f, (*ip).b);
         let right = Self::s(f, (*ip).c);
@@ -599,6 +652,7 @@ impl ForgeStringOps {
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn number_compare(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let a = w!(f, (*ip).b) as i64;
         let b = w!(f, (*ip).c) as i64;
@@ -606,11 +660,13 @@ impl ForgeStringOps {
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn number_equals(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = if w!(f, (*ip).b) == w!(f, (*ip).c) { 1 } else { 0 };
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn number_hash(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = hash_of_long(w!(f, (*ip).b)) as i64 as u64;
         ForgeInstruction::next(ip.add(1), f)
@@ -629,8 +685,8 @@ impl ForgeStringOps {
         ForgeExceptions::raise(ip, f, "System.NotImplementedException", &(ForgeExceptions::UNSUPPORTED.to_string() + what))
     }
 
-    unsafe fn same(left: *mut u64, right: *mut u64) -> bool {
-        left == right || (!left.is_null() && !right.is_null() && ForgeStrings::span(left) == ForgeStrings::span(right))
+    pub(crate) unsafe fn same(left: *mut u64, right: *mut u64) -> bool {
+        left == right || (!left.is_null() && !right.is_null() && ForgeStrings::same(left, right))
     }
 
     // ToUpper and ToLower: a string of as many units, each cased (C# `ToUpperInvariant` over the span)

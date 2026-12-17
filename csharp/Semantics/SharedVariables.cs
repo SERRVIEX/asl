@@ -21,23 +21,46 @@ using ASL.Syntax;
 /// A name that happens to match in two places is shared in both, which costs one small object and is
 /// never wrong.
 /// </para>
+/// <para>
+/// One only changed inside (<c>at.x = 1</c>, <c>at.move()</c>) is shared when it is a struct, whose values are the
+/// variable's own; an object is the same one on both sides however it is held.
+/// </para>
 /// </remarks>
 internal sealed class SharedVariables : SyntaxWalker
 {
     private readonly HashSet<string> _written = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _changed = new(StringComparer.Ordinal);
     private readonly HashSet<string> _captured = new(StringComparer.Ordinal);
     private readonly List<HashSet<string>> _declaredByFunction = [];
 
     /// <summary>The shared names in a body.</summary>
     /// <param name="body">The body.</param>
-    /// <returns>The names.</returns>
-    public static HashSet<string> In(BlockStatement? body)
+    /// <returns>The names written, and those only changed inside: shared when they are structs.</returns>
+    public static (HashSet<string> Written, HashSet<string> Changed) In(BlockStatement? body)
     {
         var scan = new SharedVariables();
         scan.Visit(body);
-        scan._captured.IntersectWith(scan._written);
-        return scan._captured;
+        scan._written.IntersectWith(scan._captured);
+        scan._changed.IntersectWith(scan._captured);
+        return (scan._written, scan._changed);
     }
+
+    // What an expression writes: the name itself, or something in what it names
+    private void Write(Expression? target)
+    {
+        if (target is NameExpression name) _written.Add(name.Name);
+        else if (RootOf(target) is { } root) _changed.Add(root);
+    }
+
+    // The name at the start of `name.field[0].field`
+    private static string? RootOf(Expression? expression) => expression switch
+    {
+        NameExpression name => name.Name,
+        MemberAccessExpression member => RootOf(member.Target),
+        ElementAccessExpression element => RootOf(element.Target),
+        ParenthesizedExpression inner => RootOf(inner.Inner),
+        _ => null,
+    };
 
     /// <inheritdoc/>
     public override void Visit(Expression? expression)
@@ -49,25 +72,24 @@ internal sealed class SharedVariables : SyntaxWalker
                 _captured.Add(name.Name);
                 break;
 
-            case AssignmentExpression { Target: NameExpression target }:
-                _written.Add(target.Name);
+            case AssignmentExpression assignment:
+                Write(assignment.Target);
                 break;
 
-            case UnaryExpression { Operator: TokenKind.PlusPlus or TokenKind.MinusMinus, Operand: NameExpression operand }:
-                _written.Add(operand.Name);
+            case UnaryExpression { Operator: TokenKind.PlusPlus or TokenKind.MinusMinus } unary:
+                Write(unary.Operand);
                 break;
 
-            case PostfixExpression { Operator: TokenKind.PlusPlus or TokenKind.MinusMinus, Operand: NameExpression operand }:
-                _written.Add(operand.Name);
+            case PostfixExpression { Operator: TokenKind.PlusPlus or TokenKind.MinusMinus } postfix:
+                Write(postfix.Operand);
                 break;
 
             case InvocationExpression invocation:
+                // (A method may change the struct it is called on)
+                if (invocation.Target is MemberAccessExpression called && RootOf(called.Target) is { } receiver) _changed.Add(receiver);
                 foreach (ArgumentSyntax argument in invocation.Arguments)
                 {
-                    if (argument.Mode is ParameterMode.Ref or ParameterMode.Out && argument.Value is NameExpression passed)
-                    {
-                        _written.Add(passed.Name);
-                    }
+                    if (argument.Mode is ParameterMode.Ref or ParameterMode.Out) Write(argument.Value);
                 }
 
                 break;

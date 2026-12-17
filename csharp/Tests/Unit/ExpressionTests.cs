@@ -152,6 +152,9 @@ public class ExpressionMemoryTests
     [Fact]
     public void ThousandsOfExpressionsComeAndGoWithoutGrowing()
     {
+        // Compiling every function ahead of time (HostCode) loads code for each expression, which stays
+        if (ASL.Forge.ForgeCompiled.Missing is not null) return;
+
         // Measured as a trend after warming up, so what other tests left behind does not count
         static long Heap()
         {

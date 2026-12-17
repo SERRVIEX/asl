@@ -1,6 +1,6 @@
 [package]
 name = "asl"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "The ASL compiler and Forge runtime in Rust"
 publish = false
@@ -15,3 +15,5 @@ sha2 = "0.10"
 [features]
 # Times every script function (ForgeProfile), for finding what a UI spends its time on; never in a shipped build
 profile = []
+# asl-run with the functions `asl-run --aot <file>` wrote compiled into it: ASL_AOT says where the file is
+aot = []

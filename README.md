@@ -2,7 +2,7 @@
   <img src="csharp/Docs/icon.svg" width="96" height="96" alt="ASL logo">
 </p>
 
-<h1 align="center">ASL · Advanced Scripting Language</h1>
+<h1 align="center">ASL 1.0 · Advanced Scripting Language</h1>
 
 <p align="center">
   <strong>A modern, statically typed scripting language built for games, mods, and in-game UI.</strong><br>

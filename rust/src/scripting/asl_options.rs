@@ -22,7 +22,7 @@ pub struct ASLOptions {
     pub listings: bool,
 
     /// Whether the script keeps its bytecode once Forge has lowered it, for tools that print
-    /// or compile it (a dump, Forge AOT). Off by default: a script lowers everything it reaches when it
+    /// it (a dump). Off by default: a script lowers everything it reaches when it
     /// is made and lets the bytecode go, which is most of the memory a script would otherwise hold.
     pub keep_bytecode: bool,
 

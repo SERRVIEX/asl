@@ -781,6 +781,10 @@ impl<'a> ASLXLinker<'a> {
 
                 r#type.set_type_parameters(parameters);
                 let constructed = self.optional_type(d.constructed_self)?.and_then(|t| t.as_aggregate());
+                if let Some(constructed) = &constructed {
+                    constructed.set_constructed(r#type);
+                }
+
                 r#type.set_constructed_self(constructed);
                 let base = self.optional_type(d.base_type)?;
                 r#type.set_base_type(base);

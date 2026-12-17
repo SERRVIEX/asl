@@ -307,7 +307,7 @@ ${indexRows.map((g, i) => `<h2 id="${indexToc[i].id}"><a class="anchor" href="#$
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ASL Docs</title>
+<title>ASL 1.0 Docs</title>
 <link rel="icon" href="${iconData}">
 <script>try { const t = localStorage.getItem("asl-docs-theme"); if (t) { document.documentElement.dataset.theme = t; } } catch { }</script>
 <style>${css}</style>
@@ -316,7 +316,7 @@ ${indexRows.map((g, i) => `<h2 id="${indexToc[i].id}"><a class="anchor" href="#$
 <header class="top">
   <div class="progress" aria-hidden="true"></div>
   <button class="menu" type="button" aria-label="Open the contents"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
-  <a class="brand" href="#${chapters[0].chapter.id}" data-link="${chapters[0].chapter.id}"><img src="${iconData}" alt="" width="32" height="32"><span>ASL</span><small>Advanced Scripting Language</small></a>
+  <a class="brand" href="#${chapters[0].chapter.id}" data-link="${chapters[0].chapter.id}"><img src="${iconData}" alt="" width="32" height="32"><span>ASL 1.0</span><small>Advanced Scripting Language</small></a>
   <div class="search">
     <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
     <input type="search" placeholder="Search the docs, or a keyword: ref, final, async…" aria-label="Search the docs" autocomplete="off" spellcheck="false">

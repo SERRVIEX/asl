@@ -3,6 +3,7 @@
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <AssemblyName>ASL</AssemblyName>
+    <Version>1.0.0</Version>
     <RootNamespace>ASL</RootNamespace>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -10,6 +11,8 @@
     <DebugType>portable</DebugType>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- On Android .NET is Mono (as Godot sets it for the host): without this a self-contained build asks for a CoreCLR there, which 32-bit Android has none of -->
+    <UseMonoRuntime Condition=" '$(UseMonoRuntime)' == '' and $(RuntimeIdentifier.StartsWith('android')) ">true</UseMonoRuntime>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="**/*.cs" Exclude="Frame/**;Tests/**;Tools/**;bin/**;obj/**" />

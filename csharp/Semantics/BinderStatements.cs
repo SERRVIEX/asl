@@ -138,7 +138,7 @@ public sealed partial class Binder
 
         // The variables an anonymous function here shares, found before anything is bound: the write
         // that makes one shared may come after the function
-        _shared = _isIterator ? [] : SharedVariables.In(body);
+        _shared = _isIterator ? ([], []) : SharedVariables.In(body);
 
         PushScope();
 
@@ -146,7 +146,7 @@ public sealed partial class Binder
         var boxes = new List<BoundStatement>();
         foreach (ParameterSymbol parameter in _method?.Parameters ?? [])
         {
-            if (parameter.Mode == ParameterMode.Value && _shared.Contains(parameter.ScopeName)
+            if (parameter.Mode == ParameterMode.Value && IsShared(parameter.ScopeName, parameter.Type)
                 && Share(parameter.Type, new BoundParameter { Parameter = parameter, Type = parameter.Type, Span = parameter.Span, Category = ValueCategory.Variable }, parameter.Span) is { } shared)
             {
                 LocalSymbol held = DeclareLocal(parameter.ScopeName, shared.Box, parameter.Span, standsForParameter: true);
@@ -224,7 +224,7 @@ public sealed partial class Binder
     public void InferField(FieldSymbol field)
     {
         BoundExpression? value = field.Initializer is { } initializer ? BindExpression(initializer) : null;
-        if (value is BoundAnonymousMethod { Type.Kind: TypeKind.Any } anonymous && NaturalDelegate(anonymous) is { } natural)
+        if (value is not null && FunctionType(value) is { } natural)
         {
             value = Convert(value, natural, field.Span);
         }
@@ -552,48 +552,53 @@ public sealed partial class Binder
     /// <c>Func</c> of its parameter types and what it returns, or <c>Action</c> when it returns nothing.</summary>
     private ASLType? NaturalDelegate(BoundAnonymousMethod anonymous)
     {
-        var arguments = anonymous.Parameters.Select(p => p.Type).ToList();
-        BoundExpression? returned = anonymous.Returns.Select(r => r.Value).FirstOrDefault(v => v is not null);
+        var parameters = anonymous.Parameters.Select(p => p.Type).ToList();
 
         // What it was written to give back
-        if (anonymous.WrittenReturn is { } written)
-        {
-            if (!written.IsVoid) arguments.Add(written);
-            string kind = written.IsVoid ? "System.Action" : "System.Func";
-            return arguments.Count <= (written.IsVoid ? 4 : 5) && _compilation.FindType(kind, arguments.Count) is { } own && own.OwnArity == arguments.Count
-                ? _types.Aggregate(own, arguments) : null;
-        }
+        if (anonymous.WrittenReturn is { } written) return DelegateOf(parameters, written);
 
-        // An async one: a function giving back the promise of what it returns
-        if (anonymous.IsAsync)
-        {
-            if (returned is BoundLiteral { IsNull: true } || returned is { IsError: true }) return null;
-            arguments.Add(PromiseOf(returned?.Type ?? _types.Void));
-            return _compilation.FindType("System.Func", arguments.Count) is { } func && func.OwnArity == arguments.Count && arguments.Count <= 5
-                ? _types.Aggregate(func, arguments) : null;
-        }
+        // A null says nothing about the type it would be
+        BoundExpression? returned = anonymous.Returns.Select(r => r.Value).FirstOrDefault(v => v is not null);
+        if (returned is BoundLiteral { IsNull: true } or { IsError: true }) return null;
 
-        if (returned is not null)
-        {
-            // A null says nothing about the type it would be
-            if (returned is BoundLiteral { IsNull: true } || returned.IsError)
-            {
-                return null;
-            }
+        // An async one gives back the promise of what it returns
+        ASLType result = returned?.Type ?? _types.Void;
+        return DelegateOf(parameters, anonymous.IsAsync ? PromiseOf(result) : result);
+    }
 
-            arguments.Add(returned.Type);
-        }
+    // The library's Func of these parameters and what is returned, or its Action when nothing is; null when they are too many
+    private AggregateType? DelegateOf(List<ASLType> parameters, ASLType returned)
+    {
+        (string name, int most) = returned.IsVoid ? ("System.Action", 4) : ("System.Func", 5);
+        List<ASLType> arguments = returned.IsVoid ? parameters : [.. parameters, returned];
+        return arguments.Count <= most && _compilation.FindType(name, arguments.Count) is { } definition && definition.OwnArity == arguments.Count
+            ? _types.Aggregate(definition, arguments) : null;
+    }
 
-        string name = returned is null ? "System.Action" : "System.Func";
-        if (arguments.Count > (returned is null ? 4 : 5)
-            || _compilation.FindType(name, arguments.Count) is not { } definition
-            || definition.OwnArity != arguments.Count)
+    // The type of a function nothing gives one: written in place, or a method named and not called
+    private ASLType? FunctionType(BoundExpression value) => value switch
+    {
+        BoundAnonymousMethod { Type.Kind: TypeKind.Any } anonymous => NaturalDelegate(anonymous),
+        BoundMethodReference reference => NaturalDelegate(reference),
+        _ => null,
+    };
+
+    // A named method's own type; null when the name is of several methods, or the method's type has no Func or Action
+    private ASLType? NaturalDelegate(BoundMethodReference reference)
+    {
+        if (reference.Candidates is not [MethodSymbol { TypeParameters.Count: 0 } method] || method.Parameters.Any(p => p.Mode != ParameterMode.Value))
         {
             return null;
         }
 
-        return _types.Aggregate(definition, arguments);
+        ASLType? owner = OwnerOfMember(method, reference.Receiver?.Type);
+        return DelegateOf([.. method.Parameters.Select(p => Substituted(p.Type, owner))], Substituted(method.ReturnType, owner));
     }
+
+    // Whether a variable of this name and type is shared with an anonymous function (SharedVariables)
+    private bool IsShared(string name, ASLType type, bool isConst = false)
+        => !isConst && _shared.Written.Contains(name) || _shared.Changed.Contains(name)
+            && type is TypeParameterType or AggregateType { Definition.AggregateKind: AggregateKind.Struct };
 
     /// <summary>The box a shared variable of this type lives in, its field, and the <c>new</c> that makes
     /// it holding the initial value (or nothing, when there is none); null when there is no box to have.</summary>
@@ -663,10 +668,9 @@ public sealed partial class Binder
                     initializer = Convert(initializer, type, declarator.NameSpan);
                 }
             }
-            else if (initializer is BoundAnonymousMethod { Type.Kind: TypeKind.Any } anonymous
-                && NaturalDelegate(anonymous) is { } natural)
+            else if (initializer is not null && FunctionType(initializer) is { } natural)
             {
-                // `const add = (int a, int b) { return a + b; };` is a Func<int, int, int>
+                // `const add = (a: int, b: int) => a + b;` is a Func<int, int, int>, and so is `const add = Numbers.add;`
                 type = natural;
                 initializer = Convert(initializer, natural, declarator.NameSpan);
             }
@@ -676,10 +680,10 @@ public sealed partial class Binder
                 type = InferAuto(initializer, declarator.NameSpan);
             }
 
-            if (!syntax.IsConst && _shared.Contains(declarator.Name) && Share(type, initializer, declarator.NameSpan) is { } shared)
+            if (IsShared(declarator.Name, type, syntax.IsConst) && Share(type, initializer, declarator.NameSpan) is { } shared)
             {
                 // Shared with an anonymous function: kept in a Captured<T> both of them hold
-                LocalSymbol held = DeclareLocal(declarator.Name, shared.Box, declarator.NameSpan);
+                LocalSymbol held = DeclareLocal(declarator.Name, shared.Box, declarator.NameSpan, syntax.IsConst);
                 held.SharedValue = shared.Value;
                 held.SharedType = type;
                 held.IsAssigned = true;
@@ -770,6 +774,14 @@ public sealed partial class Binder
         {
             Report(DiagId.CannotConvert, span, "a declaration with no type cannot tell this function's type")
                 .Add(new Note(default, "write it: 'const twice: Func<int, int> = x => x * 2;', or type the parameters: '(x: int) => x * 2'"));
+            return _types.Error;
+        }
+
+        // A method of several overloads, or one whose type has to be written
+        if (initializer is BoundMethodReference reference)
+        {
+            Report(DiagId.CannotConvert, span, $"a declaration with no type cannot tell which function '{reference.Name}' is")
+                .Add(new Note(default, "write its type: 'const twice: (x: int) => int = Numbers.twice;'"));
             return _types.Error;
         }
 

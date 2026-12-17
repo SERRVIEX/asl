@@ -862,7 +862,7 @@ public sealed partial class Binder
         Report(
             DiagId.NotAssignable,
             where,
-            target is BoundLocal { Local.IsConst: true } local
+            (target is BoundFieldAccess { Target: BoundLocal { Local.SharedValue: not null } box } ? box : target) is BoundLocal { Local.IsConst: true } local
                 ? $"'{local.Local.Name}' is a const and cannot be assigned"
                 : target.IsReadOnlyReference
                 ? "this is read through an 'in' parameter or a 'ref final' local, and cannot be assigned"

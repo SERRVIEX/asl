@@ -246,7 +246,9 @@ internal static unsafe partial class ForgeLibrary
         if (member is FieldSymbol field)
         {
             ulong* word = CallerModule(f)!.StaticWord(field, out FieldShape shape);
-            return Answer(ip, f, word == null ? 0UL : Boxed(f, Read(word, shape), field.Type));
+            return Answer(ip, f, word == null ? 0UL
+                : RuntimeLayout.PlainStruct(field.Type) is not null ? Boxed(f, (ulong)(word - 1), field.Type)
+                : Boxed(f, Read(word, shape), field.Type));
         }
 
         if (member is MethodSymbol getter)
@@ -355,7 +357,9 @@ internal static unsafe partial class ForgeLibrary
         return kind switch
         {
             BytecodeTypeKind.Ptr => word,
-            BytecodeTypeKind.Struct => word == 0 ? 0 : (ulong)ForgeStructs.Copied(f, (ulong*)word),
+            BytecodeTypeKind.Struct => word == 0 ? 0
+                : RuntimeLayout.PlainStruct(type) is { } plain ? (ulong)ForgeStructs.Boxed(f, (ulong*)word, ForgeTypes.Id(plain))
+                : (ulong)ForgeStructs.Copied(f, (ulong*)word),
             _ => ForgeJSONObjects.Box(f, word, kind),
         };
     }

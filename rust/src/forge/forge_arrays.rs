@@ -5,7 +5,9 @@ use std::collections::HashMap;
 
 use crate::bytecode::bytecode_type::BytecodeType;
 use crate::forge::forge_runtime::{bridge, ForgeGlobal};
+use crate::forge::forge_types::ForgeTypes;
 use crate::forge::sweeper::Sweeper;
+use crate::runtime::runtime_layout::RuntimeLayout;
 use crate::semantics::owned::Owned;
 use crate::semantics::r#type::{ASLType, TypeKind, TypeSystem};
 use crate::semantics::symbol::TypeSymbol;
@@ -18,6 +20,9 @@ struct ForgeArraysStatics {
     ids: HashMap<ASLType, i32>,
     elements: Vec<Option<ASLType>>,
     free: Vec<i32>,
+
+    // By id: the class each element's plain struct is, 0 for anything else. What the collector reads
+    structs: Vec<i32>,
 }
 
 static STATICS: ForgeGlobal<ForgeArraysStatics> = ForgeGlobal::new(|| ForgeArraysStatics {
@@ -25,9 +30,10 @@ static STATICS: ForgeGlobal<ForgeArraysStatics> = ForgeGlobal::new(|| ForgeArray
     ids: HashMap::new(),
     elements: vec![None],
     free: Vec::new(),
+    structs: vec![0],
 });
 
-const TYPE_SHIFT: u32 = 9;
+const TYPE_SHIFT: u32 = 10;
 
 /// What [`ForgeArrays::info`] takes: an element type, or a primitive's kind.
 pub trait ArrayElement {
@@ -63,6 +69,34 @@ impl ForgeArrays {
         (*STATICS.get()).elements[((*array as u32) >> TYPE_SHIFT) as usize].clone().expect("an array of an element type forgotten")
     }
 
+    /// The struct an array's elements are, in the array one after another ([`Sweeper::ARRAY_OF_STRUCTS`]).
+    #[inline(always)]
+    pub unsafe fn struct_of(header: u64) -> i32 {
+        *(*STATICS.get()).structs.as_ptr().add(((header as u32) >> TYPE_SHIFT) as usize)
+    }
+
+    /// The words an array of these takes after its header and length.
+    #[inline(always)]
+    pub fn words_for(info: u64, length: i64) -> i64 {
+        (length * Self::stride_of(info) + 7) / 8
+    }
+
+    /// The bytes from one element of an array to the next.
+    #[inline(always)]
+    pub fn stride_of(info: u64) -> i64 {
+        if info & Sweeper::ARRAY_OF_STRUCTS == 0 {
+            return (info & 0xFF) as i64;
+        }
+
+        unsafe { (*ForgeTypes::infos().add(Self::struct_of(info) as usize)).bytes as i64 }
+    }
+
+    /// The element of an array of plain structs, as code holds a struct: the word before its first value.
+    #[inline(always)]
+    pub unsafe fn place(array: *mut u64, index: i64) -> *mut u64 {
+        (array.add(1) as *mut u8).offset((index * Self::stride_of(*array)) as isize) as *mut u64
+    }
+
     // A raw array used as storage can trace references without declaring an element class.
     pub(crate) unsafe fn declared_element(header: u64) -> Option<ASLType> {
         (*STATICS.get()).elements.get(((header as u32) >> TYPE_SHIFT) as usize).cloned().flatten()
@@ -89,10 +123,22 @@ impl ForgeArrays {
                         (*s).elements.len() as i32 - 1
                     };
                     (*s).ids.insert(element.clone(), id);
+                    if (*s).structs.len() <= id as usize {
+                        (*s).structs.resize(id as usize + 1, 0);
+                    }
+
+                    // Numbering the class may number an array of its own
+                    let held = RuntimeLayout::plain_struct(Some(&element)).map_or(0, |held| ForgeTypes::id(&held));
+                    (*s).structs[id as usize] = held;
                     id
                 }
             }
         };
+
+        let held = unsafe { (&(*STATICS.get()).structs)[id as usize] };
+        if held != 0 {
+            return ((id as u64) << TYPE_SHIFT) | Sweeper::ARRAY_OF_STRUCTS;
+        }
 
         let storage = BytecodeType::of(Some(&element));
         ((id as u64) << TYPE_SHIFT) | (storage.width() as u32 as u64) | if storage.is_traced() { Sweeper::ARRAY_OF_REFERENCES } else { 0 }

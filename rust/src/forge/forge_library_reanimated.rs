@@ -106,45 +106,53 @@ impl ForgeLibrary {
     }
 
     // make(value: double): int — a new shared value
+    #[inline(never)]
     unsafe fn shared_make(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let made = (*Self::shared(f)).make(Self::real(f, (*ip).b));
         Self::answer_long(ip, f, made as i64)
     }
 
     // free(id: int) — it is gone (its animation stops, no callback)
+    #[inline(never)]
     unsafe fn shared_free(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         (*Self::shared(f)).free(Self::int_at(f, (*ip).b));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn shared_get(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = (*Self::shared(f)).get(Self::int_at(f, (*ip).b));
         Self::answer_double(ip, f, value)
     }
 
+    #[inline(never)]
     unsafe fn shared_velocity(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = (*Self::shared(f)).velocity(Self::int_at(f, (*ip).b));
         Self::answer_double(ip, f, value)
     }
 
     // set(id: int, value: double) — there at once (an animation moving it stops: its callback hears false)
+    #[inline(never)]
     unsafe fn shared_set(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         (*Self::shared(f)).set(Self::int_at(f, (*ip).b), Self::real(f, (*ip).c));
         ip.add(1)
     }
 
     // animate(id: int, spec: string): bool — starts the animation the JSON says; false when it does not read
+    #[inline(never)]
     unsafe fn shared_animate(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let spec = to_host(Self::text_at(f, (*ip).c));
         let started = (*Self::shared(f)).animate(Self::int_at(f, (*ip).b), &spec);
         Self::answer_bool(ip, f, started)
     }
 
+    #[inline(never)]
     unsafe fn shared_stop(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         (*Self::shared(f)).stop(Self::int_at(f, (*ip).b));
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn shared_is_animating(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let animating = (*Self::shared(f)).is_animating(Self::int_at(f, (*ip).b));
         Self::answer_bool(ip, f, animating)
@@ -152,6 +160,7 @@ impl ForgeLibrary {
 
     // step(seconds: double): int[] — a frame: [moved, their ids..., callbacks due, (callback, finished, id) each...], or
     // null when nothing moved and nothing is due
+    #[inline(never)]
     unsafe fn shared_step(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let values = Self::shared(f);
         if !(*values).step(Self::real(f, (*ip).b)) {
@@ -162,22 +171,26 @@ impl ForgeLibrary {
         Self::answer(ip, f, Self::new_ints(f, &report) as u64)
     }
 
+    #[inline(never)]
     unsafe fn shared_busy(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let busy = (*Self::shared(f)).busy();
         Self::answer_bool(ip, f, busy)
     }
 
+    #[inline(never)]
     unsafe fn shared_reduce_motion(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         (*Self::shared(f)).reduce_motion = Self::word(f, (*ip).b) != 0;
         ip.add(1)
     }
 
     // bits(value: double): long — a double's bits, as a commit carries a number
+    #[inline(never)]
     pub(crate) unsafe fn shared_bits(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer(ip, f, Self::word(f, (*ip).b))
     }
 
     // easing(spec: string): int — a curve's id
+    #[inline(never)]
     unsafe fn shared_easing_make(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let spec = to_host(Self::text_at(f, (*ip).b));
         let s = STATICS.get();
@@ -199,6 +212,7 @@ impl ForgeLibrary {
     }
 
     // easeAt(id: int, t: double): double — the curve at t
+    #[inline(never)]
     unsafe fn shared_ease_at(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let id = Self::int_at(f, (*ip).b);
         let t = Self::real(f, (*ip).c);

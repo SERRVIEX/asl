@@ -73,6 +73,7 @@ impl ForgeLibrary {
     //
     // What a function was made on (a delegate block's [1]: the object of `hud.onHp`, a closure's captures, a joined
     // function's Multicast), null for anything else. B is the function.
+    #[inline(never)]
     unsafe fn multicast_target_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = Self::word(f, (*ip).b) as *mut u64;
         let target = if !value.is_null() && Sweeper::kind_of(*value) == Sweeper::KIND_DELEGATE { *value.add(1) } else { 0 };
@@ -80,6 +81,7 @@ impl ForgeLibrary {
         ip.add(1)
     }
 
+    #[inline(never)]
     unsafe fn guid_text(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let high = format!("{:016x}", Self::word(f, (*ip).b));
         let low = format!("{:016x}", Self::word(f, (*ip).c));
@@ -92,16 +94,19 @@ impl ForgeLibrary {
     }
 
     // Random, its version in bits 12..15
+    #[inline(never)]
     unsafe fn guid_random_high(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_long(ip, f, (Self::secure_long() & !(0xFi64 << 12)) | (((Self::word(f, (*ip).b) as i64) & 0xF) << 12))
     }
 
     // Random, its top two bits RFC 9562's variant, 10
+    #[inline(never)]
     unsafe fn guid_random_low(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_long(ip, f, (Self::secure_long() & 0x3FFFFFFFFFFFFFFF) | (0x8000000000000000u64 as i64))
     }
 
     // 48 bits of Unix milliseconds, version 7, then 12 random bits
+    #[inline(never)]
     unsafe fn guid_time_high(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_long(ip, f, (unix_milliseconds() << 16) | 0x7000 | (Self::secure_long() & 0xFFF))
     }
@@ -114,10 +119,10 @@ impl ForgeLibrary {
                 let r#type = ForgeTypes::type_of(id);
                 let found = r#type.lookup("state");
                 let field = found[0].as_field().expect("Random's state is a field").clone();
-                RuntimeLayout::index_of(Some(&r#type), &field)
+                RuntimeLayout::word_of(Some(&r#type), &field)
             })
         };
-        generator.add(1 + slot as usize) as *mut i64
+        generator.add(slot as usize) as *mut i64
     }
 
     // SplitMix64's finaliser: the state's bits avalanched
@@ -175,37 +180,44 @@ impl ForgeLibrary {
         }
     }
 
+    #[inline(never)]
     unsafe fn random_next_long(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() { Self::no_object(ip, f) } else { Self::answer_long(ip, f, Self::next(state)) }
     }
 
     // The whole 32-bit range, negatives included
+    #[inline(never)]
     unsafe fn random_next_int(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() { Self::no_object(ip, f) } else { Self::answer_long(ip, f, Self::next(state) as i32 as i64) }
     }
 
+    #[inline(never)]
     unsafe fn random_next_double(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() { Self::no_object(ip, f) } else { Self::answer_double(ip, f, Self::next_double(state)) }
     }
 
+    #[inline(never)]
     unsafe fn random_value(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() { Self::no_object(ip, f) } else { Self::answer_float(ip, f, Self::next_double(state) as f32) }
     }
 
+    #[inline(never)]
     unsafe fn random_next_bool(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() { Self::no_object(ip, f) } else { Self::answer_bool(ip, f, (Self::next(state) & 1) == 1) }
     }
 
+    #[inline(never)]
     unsafe fn random_next_byte(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() { Self::no_object(ip, f) } else { Self::answer_long(ip, f, Self::next(state) & 255) }
     }
 
+    #[inline(never)]
     unsafe fn random_range_int(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() {
@@ -217,6 +229,7 @@ impl ForgeLibrary {
         Self::answer_long(ip, f, Self::range_int(state, min, max) as i64)
     }
 
+    #[inline(never)]
     unsafe fn random_range_long(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() {
@@ -227,6 +240,7 @@ impl ForgeLibrary {
     }
 
     // [min, max]: the upper bound included, as a float range's is
+    #[inline(never)]
     unsafe fn random_range_float(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() {
@@ -237,6 +251,7 @@ impl ForgeLibrary {
         Self::answer_float(ip, f, min + ((Self::next_double(state) as f32) * (max - min)))
     }
 
+    #[inline(never)]
     unsafe fn random_range_double(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() {
@@ -248,6 +263,7 @@ impl ForgeLibrary {
     }
 
     // True this often: chance(0) never, chance(1) always
+    #[inline(never)]
     unsafe fn random_chance(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() {
@@ -258,6 +274,7 @@ impl ForgeLibrary {
     }
 
     // Bell-shaped: Box-Muller, one of the two it makes kept
+    #[inline(never)]
     unsafe fn random_gaussian(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() {
@@ -280,6 +297,7 @@ impl ForgeLibrary {
         }
     }
 
+    #[inline(never)]
     unsafe fn random_next_char(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() {
@@ -290,6 +308,7 @@ impl ForgeLibrary {
         Self::answer_long(ip, f, Self::next_char(state, &alphabet) as i64)
     }
 
+    #[inline(never)]
     unsafe fn random_next_string(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() {
@@ -310,6 +329,7 @@ impl ForgeLibrary {
 
     // A whole buffer in one call: eight bytes from each of the generator's numbers, low byte first, so the sequence
     // goes on from where the buffer left it
+    #[inline(never)]
     unsafe fn random_fill(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let state = Self::state_of(f, (*ip).b);
         if state.is_null() {
@@ -337,11 +357,13 @@ impl ForgeLibrary {
 
     // ---- Platform -------------------------------------------------------------------------------------
 
+    #[inline(never)]
     unsafe fn platform_unix_milliseconds(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_long(ip, f, unix_milliseconds())
     }
 
     // A seed, not a sequence
+    #[inline(never)]
     unsafe fn platform_random_bits(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         // Random.Shared.NextInt64(): [0, long.MaxValue)
         Self::answer_long(ip, f, ((os_random_bits() >> 1) % (i64::MAX as u64)) as i64)

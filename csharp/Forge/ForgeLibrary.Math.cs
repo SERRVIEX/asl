@@ -164,6 +164,37 @@ internal static unsafe partial class ForgeLibrary
         _ => '?',
     };
 
+    /// <summary>Says which handlers call the function in their table, and on what.</summary>
+    internal static void DescribeMath(MathAdder add)
+    {
+        add(&RunD1, HandlerKind.Math, "double", "1");
+        add(&RunD2, HandlerKind.Math, "double", "2");
+        add(&RunD3, HandlerKind.Math, "double", "3");
+        add(&RunF1, HandlerKind.Math, "float", "1");
+        add(&RunF2, HandlerKind.Math, "float", "2");
+        add(&RunF3, HandlerKind.Math, "float", "3");
+        add(&RunI1, HandlerKind.Math, "int", "1");
+        add(&RunI2, HandlerKind.Math, "int", "2");
+        add(&RunI3, HandlerKind.Math, "int", "3");
+        add(&RunL1, HandlerKind.Math, "long", "1");
+        add(&RunL2, HandlerKind.Math, "long", "2");
+    }
+
+    /// <summary>Adds a handler's description (<see cref="ForgeHandlers"/>).</summary>
+    internal delegate void MathAdder(delegate*<ForgeInstruction*, ulong*, ForgeInstruction*> handler, HandlerKind kind, string first, string second, string fit = "", bool ticks = false);
+
+    /// <summary>The host function a math instruction calls when compiled code can name it, for the host's compiler to
+    /// write as the processor's own instruction; nothing for the ones called through the instruction's table.</summary>
+    internal static string MathName(long* function) => MathNames.Of((nint)function) ?? string.Empty;
+
+    internal static readonly HandlerTable<string> MathNames = new(static names =>
+    {
+        names.Add((nint)(delegate*<double, double>)&Math.Sqrt, "Math.Sqrt");
+        names.Add((nint)(delegate*<double, double>)&Math.Floor, "Math.Floor");
+        names.Add((nint)(delegate*<double, double>)&Math.Ceiling, "Math.Ceiling");
+        names.Add((nint)(delegate*<double, double>)&Math.Truncate, "Math.Truncate");
+    });
+
     private static Native D1(delegate*<double, double> f) => new(&RunD1, (long*)f);
 
     private static Native D2(delegate*<double, double, double> f) => new(&RunD2, (long*)f);

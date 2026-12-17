@@ -55,7 +55,7 @@ public sealed partial class BytecodeGenerator
             return GenerateCoalesce(binary);
         }
 
-        BytecodeOperand left = GenerateExpression(binary.Left);
+        BytecodeOperand left = GenerateArgument(binary.Left, [binary.Right]);
         BytecodeOperand right = GenerateExpression(binary.Right);
 
         // `"hp: " + n` is text, not arithmetic. Each side becomes text first — which is where an int
@@ -243,6 +243,15 @@ public sealed partial class BytecodeGenerator
         return BytecodeOperand.Register(instruction.Result);
     }
 
+    // A place no `ref` can name: an element of an int[], a byte[], a float[] or a bool[], which is packed, and a struct
+    // in a static declared a type parameter, which holds a pointer to it
+    private bool HasNoAddress(Place place, ASLType type) => place.Kind switch
+    {
+        PlaceKind.Element => TypeOf(type).Kind is BytecodeTypeKind.I1 or BytecodeTypeKind.I8 or BytecodeTypeKind.I32 or BytecodeTypeKind.F32,
+        PlaceKind.Static => place.Field!.Type is TypeParameterType && TypeOf(type).Kind == BytecodeTypeKind.Struct,
+        _ => false,
+    };
+
     // What an `in` parameter is given: the variable's address, read and never written; a value that is no variable (a
     // result, a converted value, a default) or an element of a packed array, which has no address, in a local of its own
     private BytecodeOperand InArgument(BoundExpression value)
@@ -250,9 +259,7 @@ public sealed partial class BytecodeGenerator
         if (value.IsStorage && value is BoundLocal or BoundParameter or BoundFieldAccess or BoundElementAccess { Indexer: null })
         {
             Place place = PlaceOf(value);
-            bool packed = place.Kind == PlaceKind.Element && TypeOf(value.Type).Kind is BytecodeTypeKind.I1
-                or BytecodeTypeKind.I8 or BytecodeTypeKind.I32 or BytecodeTypeKind.F32;
-            if (place.Kind is PlaceKind.Slot or PlaceKind.Field or PlaceKind.Static or PlaceKind.Element && !packed)
+            if (place.Kind is (PlaceKind.Slot or PlaceKind.Field or PlaceKind.Static or PlaceKind.Element) && !HasNoAddress(place, value.Type))
             {
                 return _builder.AddressOf(place);
             }
@@ -351,14 +358,16 @@ public sealed partial class BytecodeGenerator
 
         // Elements passed by `ref` or `out` that have no address of their own: written back once the call returns
         List<(Place Place, BytecodeOperand Local, ASLType Type)>? writeBacks = null;
-        foreach (BoundArgument argument in call.Arguments)
+        for (int i = 0; i < call.Arguments.Count; i++)
         {
+            BoundArgument argument = call.Arguments[i];
+
             // By value means by value: a struct argument the callee mutates must not be the caller's.
             // A `ref` or `out` passes the address, which is the whole of what the keyword means once
             // the language is behind us.
             if (argument.Mode == ParameterMode.Value)
             {
-                operands.Add(GenerateExpression(argument.Value));
+                operands.Add(GenerateArgument(argument.Value, call.Arguments.Skip(i + 1).Select(a => a.Value)));
                 continue;
             }
 
@@ -368,11 +377,10 @@ public sealed partial class BytecodeGenerator
                 continue;
             }
 
-            // An element of an int[], a byte[], a float[] or a bool[] is packed and has no address: it goes through a
-            // local of its own, the element read into it first for a `ref`, and written back after the call
+            // What has no address goes through a local of its own, read into it first for a `ref`, and written back
+            // after the call
             Place place = PlaceOf(argument.Value);
-            if (place.Kind == PlaceKind.Element && TypeOf(argument.Value.Type).Kind is BytecodeTypeKind.I1
-                    or BytecodeTypeKind.I8 or BytecodeTypeKind.I32 or BytecodeTypeKind.F32)
+            if (HasNoAddress(place, argument.Value.Type))
             {
                 BytecodeOperand local = _builder.EmitAlloca(TypeOf(argument.Value.Type));
                 if (argument.Mode == ParameterMode.Ref)
@@ -642,10 +650,7 @@ public sealed partial class BytecodeGenerator
         if (creation.Constructor is { } constructor)
         {
             var operands = new List<BytecodeOperand> { obj };
-            foreach (BoundArgument argument in creation.Arguments)
-            {
-                operands.Add(GenerateExpression(argument.Value));
-            }
+            GenerateArguments(creation.Arguments, operands);
 
             // The INSTANTIATED constructor. Passing a struct into a parameter typed as a type
             // parameter, where the generic's parameter is a pointer, hands a struct's address to
@@ -806,6 +811,12 @@ public sealed partial class BytecodeGenerator
             ? []
             : [GenerateExpression(creation.Receiver)];
 
+        // A struct's method keeps the struct as it is now, in a box of its own
+        if (creation.Receiver is { } held && TypeOf(held.Type) is { Kind: BytecodeTypeKind.Struct, Aggregate: { } boxed })
+        {
+            operands[0] = _builder.EmitSymbol(Op.Box, BytecodeType.Pointer, boxed, operands[0]);
+        }
+
         MethodSymbol target = creation.Candidates.Count > 0 ? DynamicGroup(creation) : Instantiated(creation.Method, creation.Receiver?.Type, []);
         if (target.IsStatic && (target.Modifiers & Modifier.Extern) != 0 && target.TypeParameters.Count == 0)
         {
@@ -890,7 +901,7 @@ public sealed partial class BytecodeGenerator
         {
             _builder.EmitVoid(
                 Op.FieldStore,
-                BytecodeType.Pointer,
+                TypeOf(selfField.Type),
                 selfField,
                 obj,
                 GenerateExpression(new BoundSelf { Type = selfField.Type }));
@@ -933,10 +944,7 @@ public sealed partial class BytecodeGenerator
     private BytecodeOperand GenerateDelegateCall(BoundDelegateCall call)
     {
         var operands = new List<BytecodeOperand> { GenerateExpression(call.Target) };
-        foreach (BoundArgument argument in call.Arguments)
-        {
-            operands.Add(GenerateExpression(argument.Value));
-        }
+        GenerateArguments(call.Arguments, operands);
 
         BytecodeType returnType = TypeOf(call.Type);
         if (returnType.IsVoid)

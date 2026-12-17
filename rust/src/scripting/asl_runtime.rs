@@ -12,10 +12,14 @@ static APPROVED_DOMAINS: OnceLock<Arc<ASLDomains>> = OnceLock::new();
 pub struct ASLRuntime;
 
 impl ASLRuntime {
-    /// The ceiling [`memory_limit`](ASLRuntime::memory_limit) never goes above: 1 GB.
-    pub const MOST_MEMORY: i64 = 1 << 30;
+    /// What [`memory_limit`](ASLRuntime::memory_limit) is until the host sets it: 1 GB.
+    pub const DEFAULT_MEMORY: i64 = 1 << 30;
 
-    /// The most memory all scripts together may hold: 1 GB at most, whatever is asked for.
+    /// The ceiling [`memory_limit`](ASLRuntime::memory_limit) never goes above: 64 GB. A server host with the memory
+    /// can raise the limit that far; a phone or a desktop app keeps the default.
+    pub const MOST_MEMORY: i64 = 64 << 30;
+
+    /// The most memory all scripts together may hold: 1 GB until the host sets it, 64 GB at most.
     ///
     /// A script past its own [`ASLOptions::memory_limit`](super::asl_options::ASLOptions::memory_limit) is stopped; this is the backstop for
     /// all of them at once, so a runaway script — or a host that set no limit — cannot take the machine

@@ -3,6 +3,7 @@
 // `ulong*`, and symbols are identity-hashed handles over cells, as C#'s objects are hashed by reference
 #![allow(clippy::missing_safety_doc, clippy::not_unsafe_ptr_arg_deref, clippy::mutable_key_type)]
 
+pub mod aot;
 pub mod asl_expose_attribute;
 pub mod bytecode;
 pub mod diagnostics;

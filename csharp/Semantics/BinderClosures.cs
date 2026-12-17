@@ -140,7 +140,7 @@ public sealed partial class Binder
         var boxes = new List<BoundStatement>();
         foreach (LocalSymbol parameterLocal in parameterLocals)
         {
-            if (_shared.Contains(parameterLocal.Name)
+            if (IsShared(parameterLocal.Name, parameterLocal.Type)
                 && Share(parameterLocal.Type, new BoundLocal { Local = parameterLocal, Type = parameterLocal.Type, Span = parameterLocal.Span, Category = ValueCategory.Variable }, parameterLocal.Span) is { } shared)
             {
                 LocalSymbol held = DeclareLocal(parameterLocal.Name, shared.Box, parameterLocal.Span);
@@ -624,8 +624,10 @@ public sealed partial class Binder
         MethodSymbol? found = null;
         foreach (Symbol candidate in reference.Candidates)
         {
+            // Its types as the receiver has them: a `List<int>`'s `add` takes an int
+            ASLType? owner = candidate is MethodSymbol ? OwnerOfMember(candidate, reference.Receiver?.Type) : null;
             if (candidate is not MethodSymbol method
-                || !ReferenceEquals(method.ReturnType, Substituted(invoke.ReturnType, delegateType))
+                || !ReferenceEquals(Substituted(method.ReturnType, owner), Substituted(invoke.ReturnType, delegateType))
                 || method.Parameters.Count != invoke.Parameters.Count)
             {
                 continue;
@@ -635,7 +637,7 @@ public sealed partial class Binder
             for (int i = 0; i < invoke.Parameters.Count; i++)
             {
                 matches &= ReferenceEquals(
-                        method.Parameters[i].Type,
+                        Substituted(method.Parameters[i].Type, owner),
                         Substituted(invoke.Parameters[i].Type, delegateType))
                     && method.Parameters[i].Mode == invoke.Parameters[i].Mode;
             }

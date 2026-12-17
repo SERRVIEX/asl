@@ -30,6 +30,7 @@ impl ForgeXML {
     // ---- XML -----------------------------------------------------------------------------------
 
     // XML.parse: A the root element, B the text
+    #[inline(never)]
     pub unsafe fn parse(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if text.is_null() {
@@ -46,6 +47,7 @@ impl ForgeXML {
     }
 
     // XML.stringify: A the XML, B the element, C the indent
+    #[inline(never)]
     pub unsafe fn stringify(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let element = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if element.is_null() {
@@ -63,6 +65,7 @@ impl ForgeXML {
     }
 
     // XML.escape: A the text escaped, B the text
+    #[inline(never)]
     pub unsafe fn escape(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         let mut made = Vec::new();
@@ -76,6 +79,7 @@ impl ForgeXML {
     // ---- XmlElement: B the element -------------------------------------------------------------
 
     // childAt(index): C the index
+    #[inline(never)]
     pub unsafe fn child_at(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let element = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if element.is_null() {
@@ -95,6 +99,7 @@ impl ForgeXML {
     }
 
     // attribute(name): A its value, null when it has none; C the name
+    #[inline(never)]
     pub unsafe fn attribute(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let (element, name, shape) = match Self::named(ip, f) {
             Ok(named) => named,
@@ -105,6 +110,7 @@ impl ForgeXML {
     }
 
     // the indexer's set: C the name, D the value (a string; null takes it away)
+    #[inline(never)]
     pub unsafe fn set_attribute(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let (element, name, shape) = match Self::named(ip, f) {
             Ok(named) => named,
@@ -121,6 +127,7 @@ impl ForgeXML {
     }
 
     // set(name, value): A the element, C the name, D the value (a string, a number or a bool, written as text)
+    #[inline(never)]
     pub unsafe fn set(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let (element, name, shape) = match Self::named(ip, f) {
             Ok(named) => named,
@@ -146,6 +153,7 @@ impl ForgeXML {
     }
 
     // removeAttribute(name): A whether it had it
+    #[inline(never)]
     pub unsafe fn remove_attribute(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let (element, name, shape) = match Self::named(ip, f) {
             Ok(named) => named,
@@ -157,6 +165,7 @@ impl ForgeXML {
     }
 
     // attributes(): A its attributes' names, in order
+    #[inline(never)]
     pub unsafe fn attribute_names(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let element = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if element.is_null() {
@@ -175,6 +184,7 @@ impl ForgeXML {
     }
 
     // children(name): A its children of that name ("*" all), C the name
+    #[inline(never)]
     pub unsafe fn children(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let element = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if element.is_null() {
@@ -189,6 +199,7 @@ impl ForgeXML {
     }
 
     // find(path): A the first element down the path, null when there is none; C the path
+    #[inline(never)]
     pub unsafe fn find(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let element = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if element.is_null() {
@@ -201,6 +212,7 @@ impl ForgeXML {
     }
 
     // findAll(path): A every element down the path, in document order
+    #[inline(never)]
     pub unsafe fn find_all(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let element = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if element.is_null() {
@@ -213,6 +225,7 @@ impl ForgeXML {
     }
 
     // add(child): A the element, C the child, put last
+    #[inline(never)]
     pub unsafe fn add(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let element = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         let child = ForgeLibrary::word(f, (*ip).c) as *mut u64;
@@ -239,6 +252,7 @@ impl ForgeXML {
     }
 
     // remove(child): A whether it was one of its children, C the child
+    #[inline(never)]
     pub unsafe fn remove(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let element = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if element.is_null() {
@@ -261,6 +275,7 @@ impl ForgeXML {
     }
 
     // innerText(): A all the text in it, its own then its children's, deep
+    #[inline(never)]
     pub unsafe fn inner_text(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let element = ForgeLibrary::word(f, (*ip).b) as *mut u64;
         if element.is_null() {

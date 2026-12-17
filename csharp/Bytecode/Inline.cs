@@ -14,7 +14,8 @@ using ASL.Semantics;
 /// a direct call to a function that is one block of a few plain instructions (fields, statics,
 /// arithmetic, compares, conversions, calls — nothing that allocates, branches or catches) becomes
 /// those instructions, in the caller, on fresh registers: its parameters are the call's arguments, and
-/// what it returns lands where the call's result went.
+/// what it returns lands where the call's result went. Making a struct is as plain as that: the local one is
+/// kept in gets no allocation (Forge keeps it in the frame), so an operator on vectors is its arithmetic.
 /// </para>
 /// <para>
 /// A by-value parameter is copied into a local of its own on entry; that local, written once and only
@@ -22,10 +23,17 @@ using ASL.Semantics;
 /// same field read through a null raises the same fault with the same words, from the caller's try
 /// when it has one.
 /// </para>
+/// <para>
+/// A struct's local becomes a local of the caller. A struct parameter's copy is the argument itself only when
+/// nothing in the body could change what either holds; else it is copied as a call copies it.
+/// </para>
 /// </remarks>
 public static class Inline
 {
     private const int MostInstructions = 20;
+
+    // One on structs: each field is read, worked out and written on its own
+    private const int MostStructInstructions = 48;
 
     // What a body may hold to be copied
     private static readonly HashSet<Op> Plain =
@@ -62,6 +70,7 @@ public static class Inline
         foreach (BytecodeFunction caller in module.Functions)
         {
             bool changed = false;
+            var locals = new List<BytecodeInstruction>();
             foreach (BytecodeBlock block in caller.Blocks)
             {
                 List<BytecodeInstruction> code = block.Instructions;
@@ -82,7 +91,7 @@ public static class Inline
 
                     if (call.Operands.Count != callee.ParameterTypes.Count) continue;
                     plan ??= specialized.TryPlan(callee, call);
-                    if (plan is null || Expand(plan, call, caller) is not { } body)
+                    if (plan is null || Expand(plan, call, caller, locals) is not { } body)
                     {
                         continue;
                     }
@@ -97,6 +106,9 @@ public static class Inline
 
             if (changed)
             {
+                List<BytecodeInstruction> entry = caller.Blocks[0].Instructions;
+                entry.InsertRange(entry.TakeWhile(static ip => ip.Op == Op.Alloca).Count(), locals);
+                caller.InvalidateSlotLimit();
                 Optimise.Run(caller);
                 // Plans hold the callee's instruction objects. Optimising this body may replace
                 // producers and rewrite their users, so a plan made before those edits is stale.
@@ -116,25 +128,40 @@ public static class Inline
         }
 
         List<BytecodeInstruction> code = callee.Blocks[0].Instructions;
-        if (code.Count == 0 || code.Count > MostInstructions || code[^1].Op != Op.Ret)
+        if (code.Count == 0 || code.Count > MostStructInstructions || code[^1].Op != Op.Ret
+            || (code.Count > MostInstructions && !code.Exists(static ip => ip.Type.Kind == BytecodeTypeKind.Struct)))
         {
             return null;
         }
 
-        // Locals: each must be a by-value parameter's copy, stored once, never written again
+        // Locals: each must be a by-value parameter's copy, stored once, never written again, or hold a struct
         var slotOfRegister = new Dictionary<int, int>();
+        var structs = new Dictionary<int, BytecodeInstruction>();
         int slots = 0;
         int at = 0;
         for (; at < code.Count && code[at].Op == Op.Alloca; at++)
         {
             BytecodeInstruction alloca = code[at];
-            if (alloca.Type.Kind == BytecodeTypeKind.Struct || alloca.IntConstant > 1 || !alloca.HasResult)
+            if (!alloca.HasResult)
             {
                 return null;
             }
 
-            slotOfRegister[alloca.Result] = slots++;
+            if (alloca.Type.Kind == BytecodeTypeKind.Struct)
+            {
+                if (alloca.Type.Aggregate is not { } held || IsGeneric(held)) return null;
+                structs[slots] = alloca;
+            }
+            else if (alloca.IntConstant > 1)
+            {
+                return null;
+            }
+
+            slotOfRegister[alloca.Result] = slots;
+            slots += (int)Math.Max(alloca.IntConstant, 1);
         }
+
+        StructLocals locals = StructLocals.Of(code, at, slotOfRegister, structs);
 
         var parameterSlots = new Dictionary<int, int>();
         var parameterRegisters = new Dictionary<int, int>();
@@ -156,8 +183,16 @@ public static class Inline
                 continue;
             }
 
-            if (!(Plain.Contains(ip.Op) || IsNativeMath(ip)) || ip.Unwind is not null
-                || ip.Type.Kind == BytecodeTypeKind.Struct)
+            // A struct parameter's copy that only stands for it
+            if (ip.Op == Op.StructStore && locals.SlotOf(ip.Operands[0]) is int copied && locals.IsArgument(copied))
+            {
+                parameterSlots[copied] = ip.Operands[1].Index;
+                parameterRegisters[structs[copied].Result] = ip.Operands[1].Index;
+                structs.Remove(copied);
+                continue;
+            }
+
+            if (!(Plain.Contains(ip.Op) || IsNativeMath(ip) || OnStructs(ip)) || ip.Unwind is not null)
             {
                 return null;
             }
@@ -165,13 +200,13 @@ public static class Inline
             // A load only of a parameter's local; nothing else may name a local by its register
             foreach (BytecodeOperand operand in ip.Operands)
             {
-                if (operand.Kind == OperandKind.Register && slotOfRegister.ContainsKey(operand.Index)
-                    && !(ip.Op == Op.Load && parameterRegisters.ContainsKey(operand.Index)))
+                if (operand.Kind == OperandKind.Register && slotOfRegister.TryGetValue(operand.Index, out int named)
+                    && !structs.ContainsKey(named) && !(ip.Op == Op.Load && parameterRegisters.ContainsKey(operand.Index)))
                 {
                     return null;
                 }
 
-                if (operand.Kind == OperandKind.Slot && !parameterSlots.ContainsKey(operand.Index)
+                if (operand.Kind == OperandKind.Slot && !structs.ContainsKey(operand.Index) && !parameterSlots.ContainsKey(operand.Index)
                     && !onceSlots.Contains(operand.Index))
                 {
                     return null;
@@ -209,8 +244,8 @@ public static class Inline
             }
         }
 
-        // Every used local accounted for: a parameter's copy, or one written once
-        if (parameterSlots.Count + onceSlots.Count != usedSlots.Count)
+        // Every used local accounted for: a parameter's copy, one written once, or a struct
+        if (usedSlots.Any(used => !parameterSlots.ContainsKey(used) && !onceSlots.Contains(used) && !structs.ContainsKey(used)))
         {
             return null;
         }
@@ -225,7 +260,30 @@ public static class Inline
         // A final producer can write the call's destination directly. Otherwise copy numeric
         // values at the return itself: assigning earlier would expose a result if later work throws.
         bool directReturn = false;
-        if (returned is { } value)
+        if (callee.ReturnType.Kind == BytecodeTypeKind.Struct)
+        {
+            // A struct made or read in the body: the register it is in is the call's result. One of the locals is read into it
+            if (returned is not { } given)
+            {
+                return null;
+            }
+
+            if (locals.SlotOf(given) is int from && structs.TryGetValue(from, out BytecodeInstruction? held))
+            {
+                // (A number no register of the body has: it is mapped, as theirs are)
+                var read = new BytecodeInstruction { Op = Op.Load, Type = callee.ReturnType, Result = int.MaxValue, Span = ret.Span };
+                read.Operands.Add(BytecodeOperand.Register(held.Result));
+                body.Add(read);
+                returned = BytecodeOperand.Register(read.Result);
+            }
+            else if (given.Kind != OperandKind.Register || !body.Exists(b => b.HasResult && !b.ResultIsSlot && b.Result == given.Index))
+            {
+                return null;
+            }
+
+            directReturn = true;
+        }
+        else if (returned is { } value)
         {
             directReturn = value.Kind == OperandKind.Register && body.Count != 0
                 && body[^1].HasResult && !body[^1].ResultIsSlot && body[^1].Result == value.Index
@@ -239,11 +297,112 @@ public static class Inline
             }
         }
 
-        return new Plan(body, parameterSlots, parameterRegisters, returned, directReturn, callee.ParameterTypes);
+        return new Plan(body, parameterSlots, parameterRegisters, returned, directReturn, callee.ParameterTypes,
+            [.. structs.Where(one => usedSlots.Contains(one.Key)).OrderBy(one => one.Key)
+                .Select(one => (one.Key, one.Value, !locals.IsFilledFirst(one.Key)))]);
+    }
+
+    private static bool IsGeneric(TypeSymbol type) => type.TypeParameters.Count > 0 || type.InstantiatedFrom is not null;
+
+    // What a body may do with a struct beside what is plain of everything: make one, copy one, name a field one is in
+    private static bool OnStructs(BytecodeInstruction ip) => ip.Op switch
+    {
+        Op.New or Op.StructStore => ip.Symbol is TypeSymbol { AggregateKind: AggregateKind.Struct } type && !IsGeneric(type),
+        Op.FieldAddr => true,
+        _ => false,
+    };
+
+    // What a body does with its struct locals
+    private sealed class StructLocals
+    {
+        private readonly Dictionary<int, int> _slotOfRegister;
+        private readonly Dictionary<int, BytecodeInstruction> _structs;
+
+        // By slot, the parameter it is a copy of; the ones written after, or not filled whole before anything else
+        private readonly Dictionary<int, int> _copies = [];
+        private readonly HashSet<int> _written = [];
+        private readonly HashSet<int> _unfilled = [];
+        private readonly HashSet<int> _seen = [];
+
+        // The struct each register is in: a local's slot, or one made here
+        private readonly Dictionary<int, int> _roots = [];
+        private const int Made = -1;
+
+        // Whether something in the body could change a struct that is not its own
+        private bool _changesOthers;
+
+        private StructLocals(Dictionary<int, int> slotOfRegister, Dictionary<int, BytecodeInstruction> structs)
+        {
+            _slotOfRegister = slotOfRegister;
+            _structs = structs;
+        }
+
+        public static StructLocals Of(List<BytecodeInstruction> code, int at, Dictionary<int, int> slotOfRegister,
+            Dictionary<int, BytecodeInstruction> structs)
+        {
+            var locals = new StructLocals(slotOfRegister, new Dictionary<int, BytecodeInstruction>(structs));
+            for (; at < code.Count; at++) locals.Look(code[at]);
+            return locals;
+        }
+
+        private void Look(BytecodeInstruction ip)
+        {
+            bool fills = ip.Op == Op.StructStore && SlotOf(ip.Operands[0]) is not null;
+            for (int k = fills ? 1 : 0; k < ip.Operands.Count; k++)
+            {
+                if (SlotOf(ip.Operands[k]) is int read && _seen.Add(read)) _unfilled.Add(read);
+            }
+
+            int? root = ip.Operands.Count > 0 ? RootOf(ip.Operands[0]) : null;
+            switch (ip.Op)
+            {
+                case Op.StructStore when SlotOf(ip.Operands[0]) is int into:
+                    if (_seen.Add(into) && ip.Operands[1].Kind == OperandKind.Parameter) _copies[into] = ip.Operands[1].Index;
+                    else _written.Add(into);
+                    break;
+                case Op.StructStore or Op.FieldStore or Op.FieldAddr:
+                    if (root is { } slot) _written.Add(slot);
+                    else _changesOthers = true;
+                    if (ip.Op == Op.FieldAddr && root is { } addressed) _roots[ip.Result] = addressed;
+                    break;
+                case Op.ArrayStore when ip.Type.Kind == BytecodeTypeKind.Struct:
+                    _changesOthers = true;
+                    break;
+                case Op.New:
+                    _roots[ip.Result] = Made;
+                    break;
+                case Op.Load or Op.FieldLoad when ip.Type.Kind == BytecodeTypeKind.Struct && !ip.ResultIsSlot && root is { } inside:
+                    _roots[ip.Result] = inside;
+                    break;
+                case Op.Ret when root is { } returned:
+                    _written.Add(returned);
+                    break;
+                case Op.Call or Op.CallVirt or Op.CallIface or Op.CallDelegate when !IsNativeMath(ip):
+                    _changesOthers = true;
+                    break;
+            }
+        }
+
+        /// <summary>The struct local an operand names, by its slot.</summary>
+        public int? SlotOf(in BytecodeOperand operand)
+        {
+            int slot = operand.Kind == OperandKind.Slot ? operand.Index
+                : operand.Kind == OperandKind.Register && _slotOfRegister.TryGetValue(operand.Index, out int own) ? own : -1;
+            return _structs.ContainsKey(slot) ? slot : null;
+        }
+
+        private int? RootOf(in BytecodeOperand operand)
+            => SlotOf(operand) ?? (operand.Kind == OperandKind.Register && _roots.TryGetValue(operand.Index, out int root) ? root : null);
+
+        /// <summary>Whether a local is a parameter's copy that the argument can stand for.</summary>
+        public bool IsArgument(int slot) => !_changesOthers && _copies.ContainsKey(slot) && !_written.Contains(slot) && !_unfilled.Contains(slot);
+
+        /// <summary>Whether a local is given a whole struct before anything reads it or writes a part of it.</summary>
+        public bool IsFilledFirst(int slot) => !_unfilled.Contains(slot);
     }
 
     // The callee's instructions for this call, on the caller's registers; null when they will not fit
-    private static List<BytecodeInstruction>? Expand(Plan plan, BytecodeInstruction call, BytecodeFunction caller)
+    private static List<BytecodeInstruction>? Expand(Plan plan, BytecodeInstruction call, BytecodeFunction caller, List<BytecodeInstruction> added)
     {
         // A value handed back with nowhere to land, or a result with no value: leave the call alone
         if (call.HasResult && plan.Returned is null)
@@ -251,8 +410,16 @@ public static class Inline
             return null;
         }
 
+        // What a struct's register stands for is read by its number: a result kept in a local has none
+        bool structResult = plan.DirectReturn && plan.Returned is { } handed && call.Type.Kind == BytecodeTypeKind.Struct;
+        if (structResult && call.ResultIsSlot)
+        {
+            return null;
+        }
+
         var registers = new Dictionary<int, int>();
         var locals = new Dictionary<int, int>();
+        var structs = new Dictionary<int, int>();
         var made = new List<BytecodeInstruction>();
         var arguments = call.Operands.ToArray();
         // Calls inside a helper may mutate caller locals through aliases or callbacks. A call
@@ -263,6 +430,7 @@ public static class Inline
             {
                 if (arguments[i].Kind != OperandKind.Slot) continue;
                 BytecodeType type = plan.ParameterTypes[i];
+                if (type.Kind == BytecodeTypeKind.Struct) continue;
                 if (!type.IsNumeric) return null;
                 var snapshot = new BytecodeInstruction
                 {
@@ -273,6 +441,29 @@ public static class Inline
                 arguments[i] = BytecodeOperand.Register(snapshot.Result);
             }
         }
+
+        // A struct's local is one of the caller's, zero each time as a call's is (unless the body fills it first)
+        foreach ((int slot, BytecodeInstruction local, bool isZeroed) in plan.Structs)
+        {
+            var alloca = new BytecodeInstruction
+            {
+                Op = Op.Alloca, Type = local.Type, SecondType = local.SecondType, DeclaredType = local.DeclaredType, Symbol = local.Symbol,
+                IntConstant = local.IntConstant, Result = caller.NextRegister(), Span = call.Span,
+            };
+            structs[slot] = caller.SlotLimit + (int)added.Sum(static one => Math.Max(one.IntConstant, 1));
+            added.Add(alloca);
+            registers[local.Result] = alloca.Result;
+            if (!isZeroed) continue;
+
+            TypeSymbol type = local.Type.Aggregate!;
+            var zero = new BytecodeInstruction { Op = Op.New, Type = local.Type, Symbol = type, Result = caller.NextRegister(), Span = call.Span, Unwind = call.Unwind };
+            var fill = new BytecodeInstruction { Op = Op.StructStore, Type = local.Type, Symbol = type, IntConstant = Layout.Of(type).Size, Span = call.Span, Unwind = call.Unwind };
+            fill.Operands.Add(BytecodeOperand.Register(alloca.Result));
+            fill.Operands.Add(BytecodeOperand.Register(zero.Result));
+            made.Add(zero);
+            made.Add(fill);
+        }
+
         foreach (BytecodeInstruction ip in plan.Body)
         {
             // A read of a parameter's local is the argument itself: nothing to copy
@@ -302,6 +493,8 @@ public static class Inline
             {
                 copy.Operands.Add(operand.Kind == OperandKind.Slot && locals.TryGetValue(operand.Index, out int local)
                     ? BytecodeOperand.Register(local)
+                    : operand.Kind == OperandKind.Slot && structs.TryGetValue(operand.Index, out int own)
+                    ? BytecodeOperand.Slot(own, operand.Width, operand.IsFloat)
                     : Map(operand, plan, arguments, registers));
             }
 
@@ -321,6 +514,7 @@ public static class Inline
                     copy.ResultIsSlot = call.ResultIsSlot;
                     copy.ResultSlotWidth = call.ResultSlotWidth;
                     copy.ResultSlotIsFloat = call.ResultSlotIsFloat;
+                    if (structResult) registers[ip.Result] = call.Result;
                 }
                 else
                 {
@@ -393,5 +587,6 @@ public static class Inline
         Dictionary<int, int> ParameterRegisters,
         BytecodeOperand? Returned,
         bool DirectReturn,
-        List<BytecodeType> ParameterTypes);
+        List<BytecodeType> ParameterTypes,
+        List<(int Slot, BytecodeInstruction Local, bool IsZeroed)> Structs);
 }

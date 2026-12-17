@@ -196,7 +196,7 @@ impl Widths {
     /// has a sign to extend. A four-byte one is signed, because that width is `int` and
     /// `char`, and a code point never sets the top bit, so one rule covers both.
     pub fn narrow(value: Value, shape: FieldShape) -> Value {
-        if value.reference().is_some() {
+        if value.object().is_some() {
             return value;
         }
 

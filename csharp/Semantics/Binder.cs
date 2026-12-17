@@ -41,16 +41,7 @@ public sealed partial class Binder
     private bool _usesSelf;
 
     // The names an anonymous function in the body being bound shares with it (see SharedVariables)
-    private HashSet<string> _shared = [];
-
-    /// <summary>Whether the body yielded, and so is an iterator.</summary>
-    public bool IsIterator => _sawYield;
-
-    /// <summary>Whether the body read <c>self</c>.</summary>
-    /// <remarks>
-    /// What lets a method that never touches the instance be called without loading one.
-    /// </remarks>
-    public bool UsesSelf => _usesSelf;
+    private (HashSet<string> Written, HashSet<string> Changed) _shared = ([], []);
 
     /// <summary>Every local declared anywhere in the body, in declaration order.</summary>
     /// <remarks>
@@ -347,6 +338,9 @@ public sealed partial class Binder
             // x * 2 }`); one whose parameters have none cannot say
             case BoundAnonymousMethod { Type.Kind: TypeKind.Any } anonymous:
                 return NaturalDelegate(anonymous);
+
+            case BoundMethodReference reference:
+                return NaturalDelegate(reference);
 
             case BoundUntypedLambda lambda:
                 return DynamicLambda(lambda).Type;

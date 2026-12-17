@@ -89,6 +89,7 @@ ASL.Tests.Unit.ASLXContainerTests.StringCountMustUseCanonicalEncoding
 ASL.Tests.Unit.ASLXTests.ACompiledFileRunsAsTheSourceDoes
 ASL.Tests.Unit.ASLXTests.TheHeaderSaysWhatTheFileIs
 ASL.Tests.Unit.ASLXTests.ReadingAndWritingAgainGivesTheSameBytes
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "calls.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "arrays.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "properties.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "concurrency.asl")
@@ -127,6 +128,15 @@ ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "semantics.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "stdlib.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "benchmark.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "genericstructs.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "nestedstructs.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "floats.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "packedstructs.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structplaces.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structsofany.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structvalues.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structcopies.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structinlining.asl")
 ASL.Tests.Unit.ASLXTests.TheSameSourceCompilesToTheSameBytes
 ASL.Tests.Unit.ASLXTests.StrippingDropsTheDebugInformationAndStillRuns
 ASL.Tests.Unit.ASLXTests.TheCacheGivesBackTheFileForTheSameSourceSet
@@ -1332,7 +1342,13 @@ ASL.Tests.Unit.StructStorageTests.AStructArrayUsesOneAllocationIncludingItsNeste
 ASL.Tests.Unit.StructStorageTests.CopiesBoxingAndRefParametersKeepValueSemanticsWhileCollecting(image: False)
 ASL.Tests.Unit.StructStorageTests.CopiesBoxingAndRefParametersKeepValueSemanticsWhileCollecting(image: True)
 ASL.Tests.Unit.StructStorageTests.AnInteriorRootKeepsItsArrayAndNestedReferencesAcrossCollections
-ASL.Tests.Unit.StructStorageTests.AClassAndItsNestedStructsShareOneAllocation
+ASL.Tests.Unit.StructStorageTests.AClassHoldsTheValuesOfItsStructsInItsOwnWords
+ASL.Tests.Unit.StructStorageTests.AStructsValuesTakeWhatTheirTypesDo(name: "Vec", bytes: 12, offsets: [0, 4, 8])
+ASL.Tests.Unit.StructStorageTests.AStructsValuesTakeWhatTheirTypesDo(name: "Flags", bytes: 3, offsets: [0, 1, 2])
+ASL.Tests.Unit.StructStorageTests.AStructsValuesTakeWhatTheirTypesDo(name: "Mixed", bytes: 32, offsets: [0, 4, 8, 16, 24])
+ASL.Tests.Unit.StructStorageTests.AStructsValuesTakeWhatTheirTypesDo(name: "Outer", bytes: 20, offsets: [0, 1, 4, 16])
+ASL.Tests.Unit.StructStorageTests.AStructsValuesTakeWhatTheirTypesDo(name: "Owner", bytes: 32, offsets: [0, 8, 24])
+ASL.Tests.Unit.StructStorageTests.AGenericStructStaysAnObjectInItsOwner
 ASL.Tests.Unit.SweeperLargeAllocationTests.HeadersAndPowerOfTwoBoundariesUseBoundedRoom(bytes: 2048, expected: 2048)
 ASL.Tests.Unit.SweeperLargeAllocationTests.HeadersAndPowerOfTwoBoundariesUseBoundedRoom(bytes: 2056, expected: 2176)
 ASL.Tests.Unit.SweeperLargeAllocationTests.HeadersAndPowerOfTwoBoundariesUseBoundedRoom(bytes: 65528, expected: 65536)
@@ -1450,6 +1466,7 @@ ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "SelfAssi
 ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "SelfComparison")
 ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "UnusedPrivate")
 ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "IntegerDivision")
+ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "StructInItself")
 ASL.Tests.Unit.SyntaxTests.AnIgnoreCommentQuietsTheLintItCovers(source: "function f(a: bool, b: bool): int {\n    // asl-ig"···)
 ASL.Tests.Unit.SyntaxTests.AnIgnoreCommentQuietsTheLintItCovers(source: "function f(a: bool, b: bool): int {\n    return a "···)
 ASL.Tests.Unit.SyntaxTests.AnIgnoreCommentQuietsTheLintItCovers(source: "import { Tag } from React; import { View } from Re"···)
@@ -1519,6 +1536,11 @@ ASL.Tests.Unit.TypeSystemTests.LookupReachesTheBaseWhenTheDerivedTypeDoesNotDecl
 ASL.Tests.Unit.TypeSystemTests.DerivesFromFollowsBothTheBaseChainAndInterfaces
 ASL.Tests.Unit.TypeSystemTests.ASignatureIsNameAndParametersAndNotTheReturnType
 ASL.Tests.Unit.TypeSystemTests.AQualifiedNameWalksTheContainers
+ASL.Tests.Unit.AOTTests.ACompiledLoopStopsAtTheTimeLimit
+ASL.Tests.Unit.AOTTests.CompiledFunctionsCallEachOther
+ASL.Tests.Unit.AOTTests.CompiledRecursionStopsBeforeTheStackEnds
+ASL.Tests.Unit.AOTTests.ShippedCodeRunsCompiledAndAnAddonBesideItInterpreted
+ASL.Tests.Unit.AOTTests.TheSameProgramIsWrittenTheSameEveryTime
 ASL.Tests.Library.ArrayMethodTests.EachCaseGivesWhatTypeScriptGives(name: "map")
 ASL.Tests.Library.ArrayMethodTests.EachCaseGivesWhatTypeScriptGives(name: "mapOnJson")
 ASL.Tests.Library.ArrayMethodTests.EachCaseGivesWhatTypeScriptGives(name: "filterReduceSomeOnAny")

@@ -7,9 +7,12 @@ use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::Duration;
 
+use crate::runtime::runtime_layout::RuntimeLayout;
+use crate::forge::forge_cells::ForgeCells;
+use crate::forge::forge_struct_storage::ForgeStructStorage;
 use crate::bytecode::bytecode_instruction::{BytecodeModule, FunctionRef};
 use crate::bytecode::bytecode_type::{BytecodeType, BytecodeTypeKind};
 use crate::bytecode::op::Op;
@@ -45,6 +48,7 @@ struct StaticBlockOf {
     words: *mut u64,
     indices: HashMap<FieldSymbol, i32>,
     shapes: Vec<FieldShape>,
+    places: Vec<i32>,
 }
 
 /// Lowers a module's functions for Forge, each with everything it calls.
@@ -72,11 +76,14 @@ pub struct ForgeModule {
     order: RefCell<Vec<FunctionRef>>,
 
     // Every native block it made, with its size (what freeing it needs)
-    owned: RefCell<Vec<(usize, usize)>>,
+    owned: RefCell<HashMap<usize, usize>>,
     module: Option<Rc<BytecodeModule>>,
     types: RefCell<Vec<TypeSymbol>>,
     dispatch: RefCell<HashMap<MethodSymbol, usize>>,
     dispatch_counts: RefCell<HashMap<MethodSymbol, i32>>,
+
+    // Where each plain struct's values are in memory, for code that keeps them a word each
+    places: RefCell<HashMap<TypeSymbol, *const i32>>,
 
     // Each type's static fields: a block of words owned by the module, its references the collector's roots
     statics: RefCell<HashMap<TypeSymbol, Rc<StaticBlockOf>>>,
@@ -162,11 +169,12 @@ impl ForgeModule {
             failed: RefCell::new(HashMap::new()),
             listings: RefCell::new(HashMap::new()),
             order: RefCell::new(Vec::new()),
-            owned: RefCell::new(Vec::new()),
+            owned: RefCell::new(HashMap::new()),
             module: module.clone(),
             types: RefCell::new(Vec::new()),
             dispatch: RefCell::new(HashMap::new()),
             dispatch_counts: RefCell::new(HashMap::new()),
+            places: RefCell::new(HashMap::new()),
             statics: RefCell::new(HashMap::new()),
             uninitialized: RefCell::new(HashSet::new()),
             by_name: RefCell::new(HashMap::new()),
@@ -302,14 +310,16 @@ impl ForgeModule {
 
     /// Lowers every function of the module now, rather than as each is first called: what lets
     /// a script drop its bytecode, which is far bigger than what Forge runs.
-    pub fn lower_all(&self) {
+    ///
+    /// * `dynamic_entries` - The ones calls through `any` enter too, otherwise lowered when one is first made.
+    pub fn lower_all(&self, dynamic_entries: bool) {
         let Some(module) = self.module.clone() else {
             return;
         };
 
         self.find_types();
         for function in module.functions.clone() {
-            if !self.is_dynamic_entry(&function) {
+            if dynamic_entries || !self.is_dynamic_entry(&function) {
                 let mut reason = None;
                 self.prepare(&function, &mut reason);
             }
@@ -381,9 +391,10 @@ impl ForgeModule {
         self.dynamic_overload(&entries, given)
     }
 
-    /// Where a static field lives, and the width it is stored at; null when the type has no such field.
+    /// Where a static field lives (a plain struct: the first of its values), and the width it is stored at; null when the
+    /// type has no such field.
     ///
-    /// One block per declaring type, as the interpreter has it (StaticBlock): statics are not inherited,
+    /// One block per declaring type: statics are not inherited,
     /// and a generic type's are its definition's.
     pub fn static_word(&self, field: &FieldSymbol, shape: &mut FieldShape) -> *mut u64 {
         *shape = FieldShape::full();
@@ -402,31 +413,39 @@ impl ForgeModule {
                 let mut indices: HashMap<FieldSymbol, i32> = HashMap::new();
                 let mut shapes: Vec<FieldShape> = Vec::new();
                 let mut references: Vec<i32> = Vec::new();
+                let mut places: Vec<i32> = Vec::new();
+
+                // A word before them all: a pointer to a struct is to the word before its values
+                let mut size = 1;
                 for member in bridge::fields(&owner) {
                     if !member.is_static() {
                         continue;
                     }
 
-                    // What holds a reference is a root: an object, a string, an array, a box, and a struct, whose static word
-                    // is its object on the heap (left out, the collector freed a struct static under the script: a file's
-                    // `const origin = make(...)` read another object's words once anything allocated)
+                    // What holds a reference is a root: an object, a string, an array, a box, what a plain struct's own words
+                    // hold, and any other struct, whose static word is its object on the heap
                     let r#type = BytecodeType::of(Some(&member.r#type()));
-                    if r#type.kind == BytecodeTypeKind::Ptr || r#type.kind == BytecodeTypeKind::Struct {
-                        references.push(shapes.len() as i32);
+                    let plain = RuntimeLayout::plain_struct(Some(&member.r#type()));
+                    if let Some(plain) = &plain {
+                        references.extend(ForgeStructStorage::of(plain).references.iter().map(|&r| size + r - 1));
+                    } else if r#type.kind == BytecodeTypeKind::Ptr || r#type.kind == BytecodeTypeKind::Struct {
+                        references.push(size);
                     }
 
                     indices.insert(member.clone(), shapes.len() as i32);
                     shapes.push(Widths::shape_of(&r#type));
+                    places.push(size);
+                    size += plain.map_or(1, |plain| ForgeCells::words_of(RuntimeLayout::of(&plain).bytes()));
                 }
 
-                let words = self.allocate(std::cmp::max(shapes.len() as i32, 1) * 8) as *mut u64;
+                let words = self.allocate(size * 8) as *mut u64;
                 let reference_indices = self.allocate(std::cmp::max(references.len() as i32, 1) * 4) as *mut i32;
                 for (i, &reference) in references.iter().enumerate() {
                     unsafe { *reference_indices.add(i) = reference };
                 }
 
                 unsafe { Sweeper::add_roots(words, reference_indices, references.len() as i32) };
-                let block = Rc::new(StaticBlockOf { words, indices, shapes });
+                let block = Rc::new(StaticBlockOf { words, indices, shapes, places });
                 self.statics.borrow_mut().insert(owner.clone(), block.clone());
                 block
             }
@@ -437,7 +456,7 @@ impl ForgeModule {
         };
 
         *shape = block.shapes[index as usize];
-        unsafe { block.words.add(index as usize) }
+        unsafe { block.words.add(block.places[index as usize] as usize) }
     }
 
     /// The function a call names, or None when it has none here (an intrinsic, an extern).
@@ -460,6 +479,8 @@ impl ForgeModule {
         }
 
         let callee = self.allocate(std::mem::size_of::<ForgeCallee>() as i32) as *mut ForgeCallee;
+        static NUMBERS: AtomicU32 = AtomicU32::new(0);
+        unsafe { (*callee).number = NUMBERS.fetch_add(1, Ordering::Relaxed) + 1 };
         self.callees.borrow_mut().insert(function.clone(), callee);
         let started = self.order.borrow().len();
         self.order.borrow_mut().push(function.clone());
@@ -484,7 +505,7 @@ impl ForgeModule {
     /// Whether a value is the address of something the module made (a string constant, a type
     /// handle): a reference, never to be read as a number.
     pub fn owns(&self, value: u64) -> bool {
-        self.owned.borrow().iter().any(|&(block, _)| block as u64 == value)
+        usize::try_from(value).is_ok_and(|block| self.owned.borrow().contains_key(&block))
     }
 
     /// How many instructions a lowered function has (0 when it is not lowered).
@@ -670,6 +691,20 @@ impl ForgeModule {
         table
     }
 
+    /// The place of each value of a plain struct in memory ([`RuntimeLayout::values`]), for code that keeps them a word
+    /// each.
+    pub(crate) fn places_of(&self, plain: &TypeSymbol) -> *const i32 {
+        if let Some(&known) = self.places.borrow().get(plain) {
+            return known;
+        }
+
+        let places = RuntimeLayout::of(plain).values();
+        let made = self.allocate(places.len() as i32 * 4) as *mut i32;
+        unsafe { std::ptr::copy_nonoverlapping(places.as_ptr(), made, places.len()) };
+        self.places.borrow_mut().insert(plain.clone(), made);
+        made
+    }
+
     /// A zeroed native block, freed with the module.
     pub fn allocate(&self, bytes: i32) -> *mut u8 {
         let size = std::cmp::max(bytes, 8) as usize;
@@ -678,7 +713,7 @@ impl ForgeModule {
             std::alloc::handle_alloc_error(Layout::from_size_align(size, 64).unwrap());
         }
 
-        self.owned.borrow_mut().push((block as usize, size));
+        self.owned.borrow_mut().insert(block as usize, size);
         block
     }
 
@@ -719,7 +754,7 @@ impl ForgeModule {
     // The function an object of this class runs for a virtual call, found as the interpreter finds it
     // (up from the class, the first method of the same name and signature with a body), then taken in
     // the instantiation made for the class's own type arguments
-    fn r#override(&self, r#type: &TypeSymbol, declared: &MethodSymbol) -> Option<FunctionRef> {
+    pub(crate) fn r#override(&self, r#type: &TypeSymbol, declared: &MethodSymbol) -> Option<FunctionRef> {
         let wanted = Self::root(declared);
         let mut current = Some(r#type.clone());
         let mut depth = 0;
@@ -869,7 +904,7 @@ impl ForgeModule {
             unsafe { Sweeper::remove_roots(block.words) };
         }
 
-        for (block, size) in self.owned.borrow_mut().drain(..) {
+        for (block, size) in self.owned.borrow_mut().drain() {
             unsafe { dealloc(block as *mut u8, Layout::from_size_align_unchecked(size, 64)) };
         }
 

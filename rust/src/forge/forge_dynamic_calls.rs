@@ -3,12 +3,12 @@ use crate::bytecode::bytecode_type::{BytecodeType, BytecodeTypeKind};
 use crate::forge::forge_arrays::ForgeArrays;
 use crate::forge::forge_calls::ForgeCalls;
 use crate::forge::forge_casts::ForgeCasts;
-use crate::forge::forge_dynamic::ForgeDynamic;
+use crate::forge::forge_dynamic::{ForgeDynamic, HIT_COUNT};
 use crate::forge::forge_exceptions::ForgeExceptions;
 use crate::forge::forge_handles::ForgeHandles;
 use crate::forge::forge_instruction::ForgeInstruction;
 use crate::forge::forge_module::ForgeModule;
-use crate::forge::forge_runtime::{ForgeCallee, ForgeGlobal, ForgeStack};
+use crate::forge::forge_runtime::{ForgeCallee, ForgeContext, ForgeGlobal, ForgeStack};
 use crate::forge::forge_strings::ForgeTemporaries;
 use crate::forge::forge_types::ForgeTypes;
 use crate::forge::sweeper::Sweeper;
@@ -30,10 +30,22 @@ pub struct ForgeDynamicCalls;
 const SITE_COUNT: usize = 256;
 static SITES: ForgeGlobal<Vec<Option<Box<CallSite>>>> = ForgeGlobal::new(|| (0..SITE_COUNT).map(|_| None).collect());
 
+// The calls resolved last, by the instruction, what it was called on and what its arguments were: the entry to run.
+// Only calls whose choice rests on those alone: a few arguments, none an array or a function
+const HIT_ARGUMENTS: usize = 4;
+static HITS: ForgeGlobal<[CallHit; HIT_COUNT]> = ForgeGlobal::new(|| [CallHit::NONE; HIT_COUNT]);
+
+// A shape no hit has: an array's or a function's
+const UNKNOWN: u64 = u64::MAX;
+
+// Tells a function's callee from an object's kind and class
+const FUNCTION_BIT: u64 = 1 << 63;
+
 impl ForgeDynamicCalls {
     /// Releases sites that belong to, or resolve functions through, a module being disposed.
     pub fn forget_module(module: i32) {
         unsafe {
+            *HITS.get() = [CallHit::NONE; HIT_COUNT];
             for at in (*SITES.get()).iter_mut() {
                 let Some(site) = at else {
                     continue;
@@ -48,10 +60,14 @@ impl ForgeDynamicCalls {
 
     /// Forgets shapes before a disposed script's runtime type numbers can be reused.
     pub fn forget_types() {
-        unsafe { (*SITES.get()).iter_mut().for_each(|site| *site = None) };
+        unsafe {
+            *HITS.get() = [CallHit::NONE; HIT_COUNT];
+            (*SITES.get()).iter_mut().for_each(|site| *site = None);
+        }
     }
 
     // DynamicCall: A the answer, B the value, C the arguments (an any[]); the name the instruction's
+    #[inline(never)]
     pub unsafe fn call(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let target = *f.add((*ip).b as usize) as *mut u64;
         let given = *f.add((*ip).c as usize) as *mut u64;
@@ -59,12 +75,97 @@ impl ForgeDynamicCalls {
             return ForgeDynamic::not_a_list(ip, f);
         }
 
+        // Fields given to the object since could be what is called: those are looked for first
+        if !target.is_null() && Sweeper::kind_of(*target) == Sweeper::KIND_OBJECT && (*target & Sweeper::PROPERTIES_BIT) == 0 {
+            let receiver = *target & ForgeDynamic::RECEIVER_BITS;
+            let hit = Self::hit_of(ip, receiver, given);
+            if !hit.is_null() {
+                return Self::run(ip, f, (*hit).callee, target as u64, given);
+            }
+
+            return Self::call_remembered(ip, f, target, given, ForgeExceptions::name_ref((*ip).table as isize as i32), receiver);
+        }
+
         Self::call_named(ip, f, target, given, ForgeExceptions::name_ref((*ip).table as isize as i32))
+    }
+
+    #[inline(always)]
+    unsafe fn hit_of(ip: *mut ForgeInstruction, receiver: u64, given: *mut u64) -> *const CallHit {
+        let hit = (HITS.get() as *const CallHit).add(ForgeDynamic::hit_at(ip, receiver));
+        if (*hit).address != ip || (*hit).receiver != receiver {
+            return std::ptr::null();
+        }
+
+        let count = if given.is_null() { 0 } else { *given.add(1) as usize };
+        if (*hit).count != count {
+            return std::ptr::null();
+        }
+
+        for i in 0..count {
+            if (*hit).arguments[i] != Self::fast_shape(*given.add(2 + i) as *mut u64) {
+                return std::ptr::null();
+            }
+        }
+
+        hit
+    }
+
+    // Remembers what an instruction's call came to, when its receiver and arguments' shapes are all it rests on
+    unsafe fn remember(ip: *mut ForgeInstruction, receiver: u64, given: *mut u64, callee: *mut ForgeCallee) {
+        let count = if given.is_null() { 0 } else { *given.add(1) as usize };
+        if count > HIT_ARGUMENTS {
+            return;
+        }
+
+        let mut hit = CallHit { address: ip, receiver, callee, count, arguments: [0; HIT_ARGUMENTS] };
+        for i in 0..count {
+            hit.arguments[i] = Self::fast_shape(*given.add(2 + i) as *mut u64);
+            if hit.arguments[i] == UNKNOWN {
+                return;
+            }
+        }
+
+        *(HITS.get() as *mut CallHit).add(ForgeDynamic::hit_at(ip, receiver)) = hit;
+    }
+
+    // What an overload is chosen by, in a word (what shape_of tells apart); UNKNOWN for an array or a function
+    #[inline(always)]
+    unsafe fn fast_shape(value: *mut u64) -> u64 {
+        if value.is_null() {
+            return 0;
+        }
+
+        let header = *value & ForgeDynamic::RECEIVER_BITS;
+        match header >> 32 {
+            Sweeper::KIND_BOX => {
+                let word = *value.add(1) as i64;
+                if header as u32 == ForgeCasts::tag(BytecodeTypeKind::I64) as u32 && word == word as i32 as i64 {
+                    header | Sweeper::MARK_BIT
+                } else {
+                    header
+                }
+            }
+            Sweeper::KIND_OBJECT | Sweeper::KIND_FOREIGN => header,
+            Sweeper::KIND_STRING => Sweeper::KIND_STRING << 32,
+            _ => UNKNOWN,
+        }
     }
 
     /// Calls a value's method by its name, its arguments an `any[]` (or null for none): what a call on an `any` does,
     /// and reflection's `invoke`. The answer goes to A.
-    pub unsafe fn call_named(ip: *mut ForgeInstruction, f: *mut u64, mut target: *mut u64, given: *mut u64, name: &str) -> *mut ForgeInstruction {
+    pub unsafe fn call_named(ip: *mut ForgeInstruction, f: *mut u64, target: *mut u64, given: *mut u64, name: &str) -> *mut ForgeInstruction {
+        Self::call_remembered(ip, f, target, given, name, 0)
+    }
+
+    // With its receiver's bits, the name is the instruction's own, and what is found is remembered for it
+    unsafe fn call_remembered(
+        ip: *mut ForgeInstruction,
+        f: *mut u64,
+        mut target: *mut u64,
+        given: *mut u64,
+        name: &str,
+        receiver: u64,
+    ) -> *mut ForgeInstruction {
         if target.is_null() {
             return ForgeExceptions::raise(ip, f, "System.NullReferenceException", &format!("'{}' was called on a null", name));
         }
@@ -96,6 +197,10 @@ impl ForgeDynamicCalls {
                         "System.NotSupportedException",
                         &format!("'{}' cannot run: {}", name, reason.unwrap_or_default()),
                     );
+                }
+
+                if receiver != 0 {
+                    Self::remember(ip, receiver, given, callee);
                 }
 
                 return Self::run(ip, f, callee, target as u64, given);
@@ -188,6 +293,7 @@ impl ForgeDynamicCalls {
     }
 
     // DynamicInvoke: A the answer, B the function, C the arguments (an any[]); the name (what was called) the instruction's
+    #[inline(never)]
     pub unsafe fn invoke(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let given = *f.add((*ip).c as usize) as *mut u64;
         if !given.is_null() && !ForgeDynamic::is_list(given) {
@@ -198,6 +304,7 @@ impl ForgeDynamicCalls {
         Self::invoke_value(ip, f, *f.add((*ip).b as usize) as *mut u64, *f.add((*ip).c as usize) as *mut u64, name)
     }
 
+    #[inline(never)]
     pub unsafe fn close_iterator(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let target = *f.add((*ip).b as usize) as *mut u64;
         let caller = *f.add(ForgeStack::CALLEE_WORD) as *mut ForgeCallee;
@@ -383,6 +490,14 @@ impl ForgeDynamicCalls {
 
     // The C#'s private Invoke(ip, f, made, given, name)
     unsafe fn invoke_value(ip: *mut ForgeInstruction, f: *mut u64, made: *mut u64, given: *mut u64, name: &str) -> *mut ForgeInstruction {
+        if !made.is_null() && Sweeper::kind_of(*made) == Sweeper::KIND_DELEGATE {
+            let hit = Self::hit_of(ip, *made.add(2) | FUNCTION_BIT, given);
+            if !hit.is_null() {
+                return Self::run(ip, f, (*hit).callee, *made.add(1), given);
+            }
+        }
+
+        let held = made;
         let made = Self::function_value(made);
         if made.is_null() {
             return ForgeExceptions::raise(
@@ -426,6 +541,10 @@ impl ForgeDynamicCalls {
         if adapted.is_null() {
             ForgeExceptions::raise(ip, f, "System.NotSupportedException", &format!("'{}' has no dynamic entry", name))
         } else {
+            if held == made {
+                Self::remember(ip, *made.add(2) | FUNCTION_BIT, given, adapted);
+            }
+
             Self::run(ip, f, adapted, *made.add(1), given)
         }
     }
@@ -626,23 +745,32 @@ impl ForgeDynamicCalls {
             *given.add(1) = 0;
         }
 
-        ForgeTemporaries::hold(given);
-        ForgeTemporaries::hold(first as *mut u64);
-        let outer = ForgeStack::calling();
-        ForgeStack::set_calling(f);
-        let mut result = 0u64;
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ForgeCalls::invoke(callee, &[first, given as u64], &mut result)));
-        ForgeStack::set_calling(outer);
-        ForgeTemporaries::release(2);
-        let thrown = match ran {
-            Ok(thrown) => thrown,
-            Err(payload) => std::panic::resume_unwind(payload),
-        };
-        if !thrown.is_null() {
-            return ForgeExceptions::throw(ip, f, thrown);
+        // A frame right after the caller's, as any call from a script: it holds the receiver and the arguments
+        let caller = *f.add(ForgeStack::CALLEE_WORD) as *mut ForgeCallee;
+        let context = *f.add(ForgeStack::CONTEXT_WORD) as *mut ForgeContext;
+        let g = f.offset((*caller).frame_words as isize);
+        if g.offset((*callee).frame_words as isize) > (*context).end {
+            return ForgeExceptions::raise(ip, f, "System.StackOverflowException", "calls nested too deep");
         }
 
-        *f.add((*ip).a as usize) = result;
+        (*context).depth += 1;
+        let depth = (*context).depth;
+        if depth > ForgeStack::MOST_DEPTH || (depth & 31) == 0 && !ForgeStack::sufficient_execution_stack() {
+            (*context).depth -= 1;
+            return ForgeExceptions::raise(ip, f, "System.StackOverflowException", "calls nested too deep");
+        }
+
+        ForgeStack::enter(callee, g);
+        *g.add(ForgeStack::CONTEXT_WORD) = context as u64;
+        *g.add(ForgeStack::FIRST_PARAMETER as usize) = first;
+        *g.add(ForgeStack::FIRST_PARAMETER as usize + 1) = given as u64;
+        ForgeStack::run(callee, g);
+        (*context).depth -= 1;
+        if *g.add(1) != 0 {
+            return ForgeExceptions::throw(ip, f, *g.add(1) as *mut u64);
+        }
+
+        *f.add((*ip).a as usize) = *g;
         ip.add(1)
     }
 
@@ -713,6 +841,22 @@ impl Default for CallEntry {
             result: None,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct CallHit {
+    address: *mut ForgeInstruction,
+
+    // An object's kind and class, or the function's callee
+    receiver: u64,
+    callee: *mut ForgeCallee,
+    count: usize,
+    arguments: [u64; HIT_ARGUMENTS],
+}
+
+impl CallHit {
+    const NONE: CallHit =
+        CallHit { address: std::ptr::null_mut(), receiver: 0, callee: std::ptr::null_mut(), count: 0, arguments: [0; HIT_ARGUMENTS] };
 }
 
 #[derive(Default)]

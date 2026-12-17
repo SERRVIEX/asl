@@ -128,13 +128,6 @@ public abstract class ScriptContext
     {
         var instance = new ScriptInstance(type, layout.Shapes);
 
-        // Asked once rather than per field. Most types have no struct field, and for those this walk
-        // was a loop over every field of the type, on every allocation, to do nothing at all.
-        if (!layout.HasStructFields)
-        {
-            return instance;
-        }
-
         for (int i = 0; i < layout.StructFields.Length; i++)
         {
             if (layout.StructFields[i] is { } nested)

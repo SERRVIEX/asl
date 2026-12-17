@@ -155,7 +155,7 @@ public static class Widths
     /// </remarks>
     public static Value Narrow(Value value, FieldShape shape)
     {
-        if (value.Reference is not null)
+        if (value.Object is not null)
         {
             return value;
         }

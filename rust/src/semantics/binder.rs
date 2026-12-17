@@ -20,6 +20,7 @@ use crate::semantics::bound_tree::*;
 use crate::semantics::compilation::{Compilation, ParsedFile};
 use crate::semantics::conversion::{ConversionKind, Conversions};
 use crate::semantics::r#type::*;
+use crate::semantics::shared_variables::SharedNames;
 use crate::semantics::symbol::*;
 use crate::semantics::type_scope::TypeScope;
 use crate::source::{SourceFile, Span};
@@ -79,7 +80,7 @@ pub struct Binder {
     pub(crate) uses_self: bool,
 
     // The names an anonymous function in the body being bound shares with it (see SharedVariables)
-    pub(crate) shared: HashSet<String>,
+    pub(crate) shared: SharedNames,
 
     // ---- BinderAsync.cs ----
     // What the body being bound is, when it is an async function's
@@ -161,18 +162,6 @@ pub struct Binder {
 }
 
 impl Binder {
-    /// Whether the body yielded, and so is an iterator.
-    pub fn is_iterator(&self) -> bool {
-        self.saw_yield
-    }
-
-    /// Whether the body read `self`.
-    ///
-    /// What lets a method that never touches the instance be called without loading one.
-    pub fn uses_self(&self) -> bool {
-        self.uses_self
-    }
-
     /// Every local declared anywhere in the body, in declaration order.
     ///
     /// Kept past the scope that declared it because an iterator turns every local into a field of its
@@ -206,7 +195,7 @@ impl Binder {
             catch_depth: 0,
             saw_yield: false,
             uses_self: false,
-            shared: HashSet::new(),
+            shared: SharedNames::default(),
             r#async: None,
             spilled: 0,
             closures: Vec::new(),
@@ -525,6 +514,8 @@ impl Binder {
             BoundExpression::AnonymousMethod(anonymous) if value.r#type().kind() == TypeKind::Any => {
                 return self.natural_delegate(anonymous);
             }
+
+            BoundExpression::MethodReference(reference) => return self.method_delegate(reference),
 
             BoundExpression::UntypedLambda(lambda) => {
                 return Some(self.dynamic_lambda(lambda).r#type());

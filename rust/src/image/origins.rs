@@ -60,7 +60,7 @@ fn table(op: Op) -> Option<&'static [&'static str]> {
         Op::DelegateEq => &["rR", "rR"],
         Op::DelegateNe => &["rR", "rR"],
         Op::ThrowTo => &["rR", "b"],
-        Op::StructStore => &["aNRS", "sS"],
+        Op::StructStore => &["asNRS", "sS"],
         Op::Call => &["nkrsaNRSb"],
         Op::CallVirt => &["nkrsaNRSb", "nkrsaNRSb"],
         Op::CallIface => &["nkrsaNRSb", "nkrsaNRSb"],

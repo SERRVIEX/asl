@@ -75,7 +75,7 @@ impl<'a> BytecodeGenerator<'a> {
 
         let left_expression = binary.left();
         let right_expression = binary.right();
-        let left = self.generate_expression(Some(&left_expression));
+        let left = self.generate_argument(&left_expression, std::slice::from_ref(&right_expression));
         let right = self.generate_expression(Some(&right_expression));
 
         // `"hp: " + n` is text, not arithmetic. Each side becomes text first — which is where an int
@@ -316,9 +316,9 @@ impl<'a> BytecodeGenerator<'a> {
         };
         if value.is_storage() && variable {
             let place = self.place_of(Some(value));
-            let packed = place.kind() == PlaceKind::Element
-                && matches!(slot_type.kind, BytecodeTypeKind::I1 | BytecodeTypeKind::I8 | BytecodeTypeKind::I32 | BytecodeTypeKind::F32);
-            if matches!(place.kind(), PlaceKind::Slot | PlaceKind::Field | PlaceKind::Static | PlaceKind::Element) && !packed {
+            if matches!(place.kind(), PlaceKind::Slot | PlaceKind::Field | PlaceKind::Static | PlaceKind::Element)
+                && !self.has_no_address(&place, &value_type)
+            {
                 return self.builder.address_of(&place);
             }
 
@@ -336,8 +336,23 @@ impl<'a> BytecodeGenerator<'a> {
         own
     }
 
+    // A place no `ref` can name: an element of an int[], a byte[], a float[] or a bool[], which is packed, and a struct
+    // in a static declared a type parameter, which holds a pointer to it
+    fn has_no_address(&self, place: &Place, r#type: &ASLType) -> bool {
+        let kind = self.type_of(Some(r#type)).kind;
+        match place.kind() {
+            PlaceKind::Element => {
+                matches!(kind, BytecodeTypeKind::I1 | BytecodeTypeKind::I8 | BytecodeTypeKind::I32 | BytecodeTypeKind::F32)
+            }
+            PlaceKind::Static => {
+                kind == BytecodeTypeKind::Struct && place.field().is_some_and(|f| f.r#type().as_type_parameter().is_some())
+            }
+            _ => false,
+        }
+    }
+
     // A struct's copy, its bytes in a local of its own
-    fn copy_of(&mut self, value: &BoundExpression) -> BytecodeOperand {
+    pub(crate) fn copy_of(&mut self, value: &BoundExpression) -> BytecodeOperand {
         let value_type = value.r#type();
         let slot_type = self.type_of(Some(&value_type));
         let copy = self.builder.emit_alloca(slot_type);
@@ -434,12 +449,13 @@ impl<'a> BytecodeGenerator<'a> {
 
         // Elements passed by `ref` or `out` that have no address of their own: written back once the call returns
         let mut write_backs: Vec<(Place, BytecodeOperand, ASLType)> = Vec::new();
-        for argument in call.arguments() {
+        let arguments = call.arguments();
+        for (i, argument) in arguments.iter().enumerate() {
             // By value means by value: a struct argument the callee mutates must not be the caller's.
             // A `ref` or `out` passes the address, which is the whole of what the keyword means once
             // the language is behind us.
             if argument.mode == ParameterMode::Value {
-                operands.push(self.generate_expression(Some(&argument.value)));
+                operands.push(self.generate_argument(&argument.value, arguments[i + 1..].iter().map(|a| &a.value)));
                 continue;
             }
 
@@ -449,18 +465,13 @@ impl<'a> BytecodeGenerator<'a> {
                 continue;
             }
 
-            // An element of an int[], a byte[], a float[] or a bool[] is packed and has no address: it goes through a
-            // local of its own, the element read into it first for a `ref`, and written back after the call
+            // What has no address goes through a local of its own, read into it first for a `ref`, and written back
+            // after the call
             let place = self.place_of(Some(&argument.value));
             let value_type = argument.value.r#type();
-            let element_type = self.type_of(Some(&value_type));
-            if place.kind() == PlaceKind::Element
-                && matches!(
-                    element_type.kind,
-                    BytecodeTypeKind::I1 | BytecodeTypeKind::I8 | BytecodeTypeKind::I32 | BytecodeTypeKind::F32
-                )
-            {
-                let local = self.builder.emit_alloca(element_type);
+            if self.has_no_address(&place, &value_type) {
+                let slot_type = self.type_of(Some(&value_type));
+                let local = self.builder.emit_alloca(slot_type);
                 if argument.mode == ParameterMode::Ref {
                     let read = self.builder.load_from(&place, Some(&value_type));
                     self.builder.store_to(&Place::of_slot(local.clone()), read, Some(&value_type));
@@ -749,9 +760,7 @@ impl<'a> BytecodeGenerator<'a> {
 
         if let Some(constructor) = creation.constructor() {
             let mut operands: Vec<BytecodeOperand> = vec![obj.clone()];
-            for argument in creation.arguments() {
-                operands.push(self.generate_expression(Some(&argument.value)));
-            }
+            self.generate_arguments(&creation.arguments(), &mut operands);
 
             // The INSTANTIATED constructor. Passing a struct into a parameter typed as a type
             // parameter, where the generic's parameter is a pointer, hands a struct's address to
@@ -913,10 +922,16 @@ impl<'a> BytecodeGenerator<'a> {
         // A static method's delegate carries no receiver, so the call it makes has no extra argument
         // to drop.
         let receiver = creation.receiver();
-        let operands: Vec<BytecodeOperand> = match &receiver {
+        let mut operands: Vec<BytecodeOperand> = match &receiver {
             None => Vec::new(),
             Some(receiver) => vec![self.generate_expression(Some(receiver))],
         };
+
+        // A struct's method keeps the struct as it is now, in a box of its own
+        let held = receiver.as_ref().map(|r| self.type_of(Some(&r.r#type())));
+        if let Some(BytecodeType { kind: BytecodeTypeKind::Struct, aggregate: Some(boxed), .. }) = held {
+            operands = vec![self.builder.emit_symbol(Op::Box, BytecodeType::Pointer, Some(Symbol::Type(boxed)), &operands)];
+        }
 
         let mut target: MethodSymbol = if !creation.candidates().is_empty() {
             self.dynamic_group(creation)
@@ -1034,9 +1049,10 @@ impl<'a> BytecodeGenerator<'a> {
             let reading = BoundSelf::new();
             reading.set_type(self_field.r#type());
             let enclosing = self.generate_expression(Some(&reading.into()));
+            let self_type = self.type_of(Some(&self_field.r#type()));
             self.builder.emit_void(
                 Op::FieldStore,
-                BytecodeType::Pointer,
+                self_type,
                 Some(Symbol::Field(self_field)),
                 &[obj.clone(), enclosing],
             );
@@ -1085,9 +1101,7 @@ impl<'a> BytecodeGenerator<'a> {
 
     pub(crate) fn generate_delegate_call(&mut self, call: &BoundDelegateCall) -> BytecodeOperand {
         let mut operands: Vec<BytecodeOperand> = vec![self.generate_expression(Some(&call.target()))];
-        for argument in call.arguments() {
-            operands.push(self.generate_expression(Some(&argument.value)));
-        }
+        self.generate_arguments(&call.arguments(), &mut operands);
 
         let return_type = self.type_of(Some(&call.r#type()));
         if return_type.is_void() {

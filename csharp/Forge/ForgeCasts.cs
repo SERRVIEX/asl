@@ -260,11 +260,13 @@ internal static unsafe class ForgeCasts
         if (value == null || type.Kind == TypeKind.Any) return true;
         ulong kind = Sweeper.KindOf(*value);
         if (type.Kind == TypeKind.String) return kind == Sweeper.KindString;
+        if (type is NullableType { Element: var held } && Bytecode.Layout.StructOf(held) is not null) return FitsReference(value, held);
         if (type is NullableType nullable) return ForgeDynamic.FitNumber(value, Bytecode.BytecodeType.Of(nullable.Element).Kind) is not null;
         if (type is ArrayType array)
         {
             if (kind != Sweeper.KindArray) return false;
             Bytecode.BytecodeTypeKind wanted = Bytecode.BytecodeType.Of(array.Element).Kind;
+            if (RuntimeLayout.PlainStruct(array.Element) is not null) return (uint)*value == (uint)ForgeArrays.Info(array.Element);
             if (wanted == Bytecode.BytecodeTypeKind.Struct) wanted = Bytecode.BytecodeTypeKind.Ptr;
             if (ForgeDynamic.ItemKind(value) != wanted) return false;
             if (wanted == Bytecode.BytecodeTypeKind.Ptr)
@@ -278,9 +280,9 @@ internal static unsafe class ForgeCasts
         {
             uint id = (uint)*value;
             if (kind is not (Sweeper.KindObject or Sweeper.KindForeign or Sweeper.KindDelegate) || id == 0 || id >= BoxTag) return false;
-            TypeSymbol held = ForgeTypes.TypeOf((int)id);
-            return RuntimeRules.Derives(held, aggregate.Definition)
-                || held.InstantiatedFrom == aggregate.Definition && held.TypeArguments.SequenceEqual(aggregate.TypeArguments);
+            TypeSymbol found = ForgeTypes.TypeOf((int)id);
+            return RuntimeRules.Derives(found, aggregate.Definition)
+                || found.InstantiatedFrom == aggregate.Definition && found.TypeArguments.SequenceEqual(aggregate.TypeArguments);
         }
         return false;
     }

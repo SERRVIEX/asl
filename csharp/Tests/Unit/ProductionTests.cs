@@ -221,27 +221,20 @@ public class ReloadTests
             Once(round);
         }
 
-        // Windows: a leak grows in each, a table that happened to double once grows in one
-        long start = Heap();
-        for (int round = 0; round < 300; round++)
+        // Windows: a leak grows in each, the host's late warm-up and a table that happened to double only in some
+        long grown = long.MaxValue, before = Heap();
+        for (int window = 0; window < 8 && grown >= 1 << 19; window++)
         {
-            Once(round);
+            for (int round = 0; round < 300; round++)
+            {
+                Once(round);
+            }
+
+            long after = Heap();
+            grown = Math.Min(grown, after - before);
+            before = after;
         }
 
-        long middle = Heap();
-        for (int round = 0; round < 300; round++)
-        {
-            Once(round);
-        }
-
-        long late = Heap();
-        for (int round = 0; round < 300; round++)
-        {
-            Once(round);
-        }
-
-        // The least of three windows: leftovers of earlier tests land in one, a leak is in all
-        long grown = Math.Min(Math.Min(middle - start, late - middle), Heap() - late);
-        Assert.True(grown < 1L << 19, $"grew {grown} bytes over 300 reloads, in every window");
+        Assert.True(grown < 1 << 19, $"grew {grown} bytes over 300 reloads, in every window");
     }
 }

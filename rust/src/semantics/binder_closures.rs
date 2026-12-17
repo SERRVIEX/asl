@@ -121,7 +121,7 @@ impl Binder {
         self.push_scope();
         let mut boxes: Vec<BoundStatement> = Vec::new();
         for parameter_local in &parameter_locals {
-            if !self.shared.contains(parameter_local.name()) {
+            if !self.is_shared(parameter_local.name(), &parameter_local.r#type(), false) {
                 continue;
             }
             let read: BoundExpression = bound!(BoundLocal {
@@ -704,14 +704,17 @@ impl Binder {
             let Some(method) = candidate.as_method() else {
                 continue;
             };
+
+            // Its types as the receiver has them: a `List<int>`'s `add` takes an int
+            let owner = self.owner_of_member(candidate, reference.receiver().map(|r| r.r#type()).as_ref());
             let parameters = method.parameters();
-            if method.return_type() != self.substituted(&invoke.return_type(), Some(delegate_type)) || parameters.len() != invoke_parameters.len() {
+            if self.substituted(&method.return_type(), owner.as_ref()) != self.substituted(&invoke.return_type(), Some(delegate_type)) || parameters.len() != invoke_parameters.len() {
                 continue;
             }
 
             let mut matches = true;
             for i in 0..invoke_parameters.len() {
-                matches &= parameters[i].r#type() == self.substituted(&invoke_parameters[i].r#type(), Some(delegate_type))
+                matches &= self.substituted(&parameters[i].r#type(), owner.as_ref()) == self.substituted(&invoke_parameters[i].r#type(), Some(delegate_type))
                     && parameters[i].mode() == invoke_parameters[i].mode();
             }
 

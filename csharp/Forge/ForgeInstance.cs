@@ -42,8 +42,8 @@ internal sealed unsafe class ForgeInstance : ASLInstance
             return script.Invoke(getter, this, []);
         }
 
-        (int index, FieldSymbol field) = Field(member);
-        return ForgeValues.ObjectOf(Block[1 + index], field.Type, _script);
+        (RuntimeLayout layout, int index, FieldSymbol field) = Field(member);
+        return ForgeValues.ObjectOf(ForgeStructs.ReadField(ForgeStack.Calling, Block, layout, index), field.Type, _script);
     }
 
     /// <inheritdoc/>
@@ -56,9 +56,9 @@ internal sealed unsafe class ForgeInstance : ASLInstance
             return;
         }
 
-        (int index, FieldSymbol field) = Field(member);
+        (RuntimeLayout layout, int index, FieldSymbol field) = Field(member);
         ulong word = ForgeValues.ArgumentOf(ForgeStack.Calling, value, field.Type, member);
-        Block[1 + index] = word;
+        ForgeStructs.WriteField(ForgeStack.Calling, Block, layout, index, word);
     }
 
     /// <inheritdoc/>
@@ -125,11 +125,11 @@ internal sealed unsafe class ForgeInstance : ASLInstance
         return null;
     }
 
-    private (int Index, FieldSymbol Field) Field(string member)
+    private (RuntimeLayout Layout, int Index, FieldSymbol Field) Field(string member)
     {
         if (_reference.Type is { } type && ScriptContext.FieldOf(type, member) is { } field)
         {
-            return (RuntimeLayout.IndexOf(type, field), field);
+            return (RuntimeLayout.Of(type), RuntimeLayout.IndexOf(type, field), field);
         }
 
         throw new ArgumentException($"'{TypeName}' has no field or property '{member}'", nameof(member));

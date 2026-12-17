@@ -40,7 +40,7 @@ impl Owned {
     pub fn mentions(&self, r#type: Option<&ASLType>) -> bool {
         let Some(r#type) = r#type else { return false };
         match r#type.data() {
-            ASLTypeData::Aggregate { definition, type_arguments } => {
+            ASLTypeData::Aggregate { definition, type_arguments, .. } => {
                 self.owns(definition) || type_arguments.iter().any(|a| self.mentions(Some(a)))
             }
             ASLTypeData::Array { element, items, .. } => {

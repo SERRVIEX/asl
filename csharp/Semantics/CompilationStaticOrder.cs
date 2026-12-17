@@ -177,7 +177,7 @@ public sealed partial class Compilation
 
     // Explicit children also cover nodes inside records and tuples (declarations, catches, switch arms,
     // object members). They are not BoundNodes themselves. No runtime reflection, including on iOS.
-    private static IEnumerable<BoundNode?> StaticChildren(BoundNode node) => node switch
+    internal static IEnumerable<BoundNode?> StaticChildren(BoundNode node) => node switch
     {
         BoundBlock s => s.Statements,
         BoundLocalDeclaration s => s.Declarations.Select(d => d.Initializer),

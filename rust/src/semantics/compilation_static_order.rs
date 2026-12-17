@@ -22,7 +22,7 @@
 
 use std::collections::HashSet;
 
-use crate::semantics::bound_tree::{BoundBlock, BoundExpression, BoundStatement};
+use crate::semantics::bound_tree::{BoundArgument, BoundExpression, BoundNode, BoundStatement};
 use crate::semantics::compilation::Compilation;
 use crate::semantics::net_map::NetSet;
 use crate::semantics::r#type::ASLType;
@@ -116,7 +116,7 @@ impl StaticReads<'_> {
         let own = self.compilation.bodies.borrow().get(&method).cloned();
         let shared = || self.compilation.library().and_then(|library| library.bodies.borrow().get(&method).cloned());
         if let Some(body) = own.or_else(shared) {
-            self.walk_block(&body);
+            self.walk(&BoundNode::Statement(body.into()));
         } else {
             self.walk_body(method.instantiated_from());
         }
@@ -128,242 +128,200 @@ impl StaticReads<'_> {
         }
     }
 
-    fn walk_block(&mut self, block: &BoundBlock) {
-        for statement in block.statements() {
-            self.walk_statement(Some(&statement));
-        }
-    }
-
-    // The statements' children, explicitly: also those inside records and tuples (declarations, catches,
-    // switch sections). No runtime reflection, including on iOS.
-    fn walk_statement(&mut self, node: Option<&BoundStatement>) {
-        let Some(node) = node else {
-            return;
-        };
-
+    fn walk(&mut self, node: &BoundNode) {
         match node {
-            BoundStatement::Block(s) => self.walk_block(s),
-            BoundStatement::LocalDeclaration(s) => {
-                for declaration in &s.declarations() {
-                    self.walk(declaration.initializer.as_ref());
-                }
-            }
-            BoundStatement::ExpressionStatement(s) => self.walk(Some(&s.expression())),
-            BoundStatement::If(s) => {
-                self.walk(Some(&s.condition()));
-                self.walk_statement(Some(&s.then_branch()));
-                self.walk_statement(s.else_branch().as_ref());
-            }
-            BoundStatement::While(s) => {
-                self.walk(Some(&s.condition()));
-                self.walk_statement(Some(&s.body()));
-            }
-            BoundStatement::DoWhile(s) => {
-                self.walk_statement(Some(&s.body()));
-                self.walk(Some(&s.condition()));
-            }
-            BoundStatement::For(s) => {
-                self.walk_statement(s.initializer().as_ref());
-                self.walk(s.condition().as_ref());
-                for renewal in s.renewals() {
-                    self.walk(Some(&renewal));
-                }
+            // A static field read: the module holding it has to have run
+            BoundNode::Expression(BoundExpression::FieldAccess(e)) => self.note(e.static_owner()),
 
-                for increment in s.increments() {
-                    self.walk(Some(&increment));
-                }
-
-                self.walk_statement(Some(&s.body()));
+            // A static call: the same, and whatever ITS body reads counts too — a colour built by a
+            // helper is still that helper's module's static
+            BoundNode::Expression(BoundExpression::Call(e)) => {
+                self.note(e.static_owner());
+                self.walk_body(Some(e.method()));
             }
-            BoundStatement::Foreach(s) => {
+            BoundNode::Expression(BoundExpression::PropertyAccess(e)) => {
+                self.note(e.static_owner());
+                self.walk_body(e.getter());
+                self.walk_body(e.setter());
+            }
+            BoundNode::Expression(BoundExpression::ObjectCreation(e)) => {
+                self.walk_body(e.constructor());
+                if let Some(created) = e.type_or_none().and_then(|t| t.as_aggregate()) {
+                    self.walk_body(self.compilation.field_initializer_for(&created.definition()));
+                }
+            }
+            BoundNode::Expression(BoundExpression::Conversion(e)) => self.walk_body(e.method()),
+            BoundNode::Expression(BoundExpression::Unary(e)) => self.walk_body(e.method()),
+            BoundNode::Expression(BoundExpression::Binary(e)) => self.walk_body(e.method()),
+            BoundNode::Expression(BoundExpression::Assignment(e)) => self.walk_body(e.compound_method()),
+            BoundNode::Expression(BoundExpression::ElementAccess(e)) => {
+                self.walk_body(e.indexer());
+                self.walk_body(e.indexer_set());
+            }
+            BoundNode::Statement(BoundStatement::Foreach(s)) => {
                 self.walk_body(s.get_iterator());
                 self.walk_body(s.current());
                 self.walk_body(s.next());
-                self.walk(Some(&s.collection()));
-                self.walk_statement(Some(&s.body()));
+            }
+            _ => {}
+        }
+
+        for child in static_children(node) {
+            self.walk(&child);
+        }
+    }
+}
+
+/// What a node is made of, explicitly: also the nodes inside records and tuples (declarations, catches, switch arms,
+/// object members), which are not nodes themselves. No runtime reflection, including on iOS.
+pub(crate) fn static_children(node: &BoundNode) -> Vec<BoundNode> {
+    let mut children = Children(Vec::new());
+    match node {
+        BoundNode::Statement(statement) => children.of_statement(statement),
+        BoundNode::Expression(expression) => children.of_expression(expression),
+    }
+    children.0
+}
+
+struct Children(Vec<BoundNode>);
+
+impl Children {
+    fn add(&mut self, expression: BoundExpression) {
+        self.0.push(BoundNode::Expression(expression));
+    }
+
+    fn add_all(&mut self, expressions: impl IntoIterator<Item = BoundExpression>) {
+        self.0.extend(expressions.into_iter().map(BoundNode::Expression));
+    }
+
+    fn add_arguments(&mut self, arguments: Vec<BoundArgument>) {
+        self.add_all(arguments.into_iter().map(|a| a.value));
+    }
+
+    fn add_statements(&mut self, statements: impl IntoIterator<Item = BoundStatement>) {
+        self.0.extend(statements.into_iter().map(BoundNode::Statement));
+    }
+
+    fn of_statement(&mut self, node: &BoundStatement) {
+        match node {
+            BoundStatement::Block(s) => self.add_statements(s.statements()),
+            BoundStatement::LocalDeclaration(s) => self.add_all(s.declarations().iter().filter_map(|d| d.initializer.clone())),
+            BoundStatement::ExpressionStatement(s) => self.add(s.expression()),
+            BoundStatement::If(s) => {
+                self.add(s.condition());
+                self.add_statements([s.then_branch()]);
+                self.add_statements(s.else_branch());
+            }
+            BoundStatement::While(s) => {
+                self.add(s.condition());
+                self.add_statements([s.body()]);
+            }
+            BoundStatement::DoWhile(s) => {
+                self.add_statements([s.body()]);
+                self.add(s.condition());
+            }
+            BoundStatement::For(s) => {
+                self.add_statements(s.initializer());
+                self.add_all(s.condition());
+                self.add_all(s.renewals());
+                self.add_all(s.increments());
+                self.add_statements([s.body()]);
+            }
+            BoundStatement::Foreach(s) => {
+                self.add(s.collection());
+                self.add_statements([s.body()]);
             }
             BoundStatement::Switch(s) => {
-                self.walk(Some(&s.value()));
+                self.add(s.value());
                 for section in s.sections() {
-                    for label in &section.labels {
-                        self.walk(Some(label));
-                    }
-
-                    for statement in &section.statements {
-                        self.walk_statement(Some(statement));
-                    }
+                    self.add_all(section.labels.iter().cloned());
+                    self.add_statements(section.statements.iter().cloned());
                 }
             }
-            BoundStatement::Return(s) => self.walk(s.value().as_ref()),
-            BoundStatement::YieldReturn(s) => self.walk(Some(&s.value())),
-            BoundStatement::Throw(s) => self.walk(s.value().as_ref()),
+            BoundStatement::Return(s) => self.add_all(s.value()),
+            BoundStatement::YieldReturn(s) => self.add(s.value()),
+            BoundStatement::Throw(s) => self.add_all(s.value()),
             BoundStatement::Try(s) => {
-                self.walk_block(&s.body());
-                for catch in s.catches() {
-                    self.walk_block(&catch.body);
-                }
-
-                if let Some(finally) = s.finally_block() {
-                    self.walk_block(&finally);
-                }
+                self.add_statements([s.body().into()]);
+                self.add_statements(s.catches().iter().map(|c| c.body.clone().into()));
+                self.add_statements(s.finally_block().map(BoundStatement::from));
             }
             _ => {}
         }
     }
 
-    fn walk_arguments(&mut self, arguments: &[crate::semantics::bound_tree::BoundArgument]) {
-        for argument in arguments {
-            self.walk(Some(&argument.value));
-        }
-    }
-
-    fn walk_all(&mut self, expressions: &[BoundExpression]) {
-        for expression in expressions {
-            self.walk(Some(expression));
-        }
-    }
-
-    fn walk(&mut self, node: Option<&BoundExpression>) {
-        let Some(node) = node else {
-            return;
-        };
-
+    fn of_expression(&mut self, node: &BoundExpression) {
         match node {
-            // A static field read: the module holding it has to have run
-            BoundExpression::FieldAccess(e) => {
-                self.note(e.static_owner());
-                self.walk(e.target().as_ref());
-            }
-
-            // A static call: the same, and whatever ITS body reads counts too — a colour built by a
-            // helper is still that helper's module's static
+            BoundExpression::FieldAccess(e) => self.add_all(e.target()),
             BoundExpression::Call(e) => {
-                self.note(e.static_owner());
-                self.walk_body(Some(e.method()));
-                self.walk(e.target().as_ref());
-                self.walk_arguments(&e.arguments());
+                self.add_all(e.target());
+                self.add_arguments(e.arguments());
             }
-            BoundExpression::PropertyAccess(e) => {
-                self.note(e.static_owner());
-                self.walk_body(e.getter());
-                self.walk_body(e.setter());
-                self.walk(e.target().as_ref());
-                self.walk_all(&e.indices());
-            }
-            BoundExpression::ObjectCreation(e) => {
-                self.walk_body(e.constructor());
-                if let Some(created) = e.type_or_none().and_then(|t| t.as_aggregate()) {
-                    self.walk_body(self.compilation.field_initializer_for(&created.definition()));
-                }
-
-                self.walk_arguments(&e.arguments());
-            }
-            BoundExpression::Conversion(e) => {
-                self.walk_body(e.method());
-                self.walk(Some(&e.operand()));
-            }
-            BoundExpression::Unary(e) => {
-                self.walk_body(e.method());
-                self.walk(Some(&e.operand()));
-            }
-            BoundExpression::Binary(e) => {
-                self.walk_body(e.method());
-                self.walk(Some(&e.left()));
-                self.walk(Some(&e.right()));
-            }
-            BoundExpression::Assignment(e) => {
-                self.walk_body(e.compound_method());
-                self.walk(Some(&e.target()));
-                self.walk(Some(&e.value()));
-            }
-            BoundExpression::ElementAccess(e) => {
-                self.walk_body(e.indexer());
-                self.walk_body(e.indexer_set());
-                self.walk(Some(&e.target()));
-                self.walk_all(&e.indices());
-            }
+            BoundExpression::ObjectCreation(e) => self.add_arguments(e.arguments()),
             BoundExpression::ArrayCreation(e) => {
-                self.walk(e.length().as_ref());
-                self.walk_all(&e.elements());
+                self.add_all(e.length());
+                self.add_all(e.elements());
             }
-            BoundExpression::ArrayLength(e) => self.walk(Some(&e.target())),
-            BoundExpression::DynamicMember(e) => self.walk(Some(&e.target())),
-            BoundExpression::DynamicBinary(e) => {
-                self.walk(Some(&e.left()));
-                self.walk(Some(&e.right()));
+            BoundExpression::ArrayLength(e) => self.add(e.target()),
+            BoundExpression::DynamicMember(e) => self.add(e.target()),
+            BoundExpression::DynamicBinary(e) => self.add_all([e.left(), e.right()]),
+            BoundExpression::DynamicMethodCall(e) => self.add_all([e.target(), e.arguments()]),
+            BoundExpression::DynamicInvoke(e) => self.add_all([e.callee(), e.arguments()]),
+            BoundExpression::DynamicIndex(e) => self.add_all([e.target(), e.index()]),
+            BoundExpression::ObjectSpread(e) => self.add(e.parts()),
+            BoundExpression::DynamicTruthy(e) => self.add(e.value()),
+            BoundExpression::StringLength(e) => self.add(e.target()),
+            BoundExpression::StringIndex(e) => self.add_all([e.target(), e.index()]),
+            BoundExpression::ElementAccess(e) => {
+                self.add(e.target());
+                self.add_all(e.indices());
             }
-            BoundExpression::DynamicMethodCall(e) => {
-                self.walk(Some(&e.target()));
-                self.walk(Some(&e.arguments()));
-            }
-            BoundExpression::DynamicInvoke(e) => {
-                self.walk(Some(&e.callee()));
-                self.walk(Some(&e.arguments()));
-            }
-            BoundExpression::DynamicIndex(e) => {
-                self.walk(Some(&e.target()));
-                self.walk(Some(&e.index()));
-            }
-            BoundExpression::ObjectSpread(e) => self.walk(Some(&e.parts())),
-            BoundExpression::DynamicTruthy(e) => self.walk(Some(&e.value())),
-            BoundExpression::StringLength(e) => self.walk(Some(&e.target())),
-            BoundExpression::StringIndex(e) => {
-                self.walk(Some(&e.target()));
-                self.walk(Some(&e.index()));
-            }
-            BoundExpression::Conditional(e) => {
-                self.walk(Some(&e.condition()));
-                self.walk(Some(&e.when_true()));
-                self.walk(Some(&e.when_false()));
-            }
-            BoundExpression::ConditionalAccess(e) => {
-                self.walk(Some(&e.target()));
-                self.walk(Some(&e.access()));
-            }
+            BoundExpression::Conversion(e) => self.add(e.operand()),
+            BoundExpression::Unary(e) => self.add(e.operand()),
+            BoundExpression::Binary(e) => self.add_all([e.left(), e.right()]),
+            BoundExpression::Assignment(e) => self.add_all([e.target(), e.value()]),
+            BoundExpression::Conditional(e) => self.add_all([e.condition(), e.when_true(), e.when_false()]),
+            BoundExpression::ConditionalAccess(e) => self.add_all([e.target(), e.access()]),
             BoundExpression::InitializedCreation(e) => {
-                self.walk(Some(&e.creation()));
-                self.walk_all(&e.actions());
+                self.add(e.creation());
+                self.add_all(e.actions());
             }
             BoundExpression::Sequence(e) => {
-                self.walk_all(&e.before());
-                self.walk(Some(&e.value()));
+                self.add_all(e.before());
+                self.add(e.value());
             }
             BoundExpression::SwitchExpression(e) => {
-                self.walk(Some(&e.value()));
+                self.add(e.value());
                 for (condition, result) in e.arms() {
-                    self.walk(condition.as_ref());
-                    self.walk(Some(&result));
+                    self.add_all(condition);
+                    self.add(result);
                 }
-
-                self.walk_statement(e.unmatched().as_ref());
+                self.add_statements(e.unmatched());
             }
-            BoundExpression::PatternLabel(e) => self.walk(e.condition().as_ref()),
-            BoundExpression::Await(e) => self.walk(Some(&e.promise())),
-            BoundExpression::TypeTest(e) => self.walk(Some(&e.operand())),
-            BoundExpression::TypeCast(e) => self.walk(Some(&e.operand())),
+            BoundExpression::PatternLabel(e) => self.add_all(e.condition()),
+            BoundExpression::Await(e) => self.add(e.promise()),
+            BoundExpression::TypeTest(e) => self.add(e.operand()),
+            BoundExpression::TypeCast(e) => self.add(e.operand()),
+            BoundExpression::PropertyAccess(e) => {
+                self.add_all(e.target());
+                self.add_all(e.indices());
+            }
             BoundExpression::ObjectLiteral(e) => {
-                for (_, value) in e.members() {
-                    self.walk(Some(&value));
-                }
-
-                self.walk(e.natural().as_ref());
+                self.add_all(e.members().into_iter().map(|(_, value)| value));
+                self.add_all(e.natural());
             }
             BoundExpression::ArrayLiteral(e) => {
-                self.walk(e.natural().as_ref());
-                self.walk_all(&e.elements());
+                self.add_all(e.natural());
+                self.add_all(e.elements());
             }
-            BoundExpression::MethodReference(e) => self.walk(e.receiver().as_ref()),
-            BoundExpression::DelegateCreation(e) => self.walk(e.receiver().as_ref()),
+            BoundExpression::MethodReference(e) => self.add_all(e.receiver()),
+            BoundExpression::DelegateCreation(e) => self.add_all(e.receiver()),
             BoundExpression::DelegateCall(e) => {
-                self.walk(Some(&e.target()));
-                self.walk_arguments(&e.arguments());
+                self.add(e.target());
+                self.add_arguments(e.arguments());
             }
-            BoundExpression::SpreadArgument(e) => self.walk(Some(&e.operand())),
-            BoundExpression::AnonymousMethod(e) => {
-                if let Some(body) = e.body() {
-                    self.walk_block(&body);
-                }
-            }
+            BoundExpression::SpreadArgument(e) => self.add(e.operand()),
+            BoundExpression::AnonymousMethod(e) => self.add_statements(e.body().map(BoundStatement::from)),
             _ => {}
         }
     }

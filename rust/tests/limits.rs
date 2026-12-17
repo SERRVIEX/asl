@@ -356,12 +356,28 @@ fn all_scripts_together_stay_under_the_runtime_limit() {
 }
 
 #[test]
-fn the_runtime_limit_never_goes_above_one_gigabyte() {
-    fact(&format!("{LIMITS}TheRuntimeLimitNeverGoesAboveOneGigabyte"), || {
+fn the_runtime_limit_is_one_gigabyte_until_set_and_never_above_sixty_four() {
+    fact(&format!("{LIMITS}TheRuntimeLimitIsOneGigabyteUntilSetAndNeverAboveSixtyFour"), || {
         let before = ASLRuntime::memory_limit();
-        ASLRuntime::set_memory_limit(i64::MAX);
-        let limit = ASLRuntime::memory_limit();
+        let limit = |asked: i64| {
+            ASLRuntime::set_memory_limit(asked);
+            ASLRuntime::memory_limit()
+        };
+        let (raised, most) = (limit(4 << 30), limit(i64::MAX));
         ASLRuntime::set_memory_limit(before);
-        check(limit == 1 << 30, || format!("{limit}"))
+        check(ASLRuntime::DEFAULT_MEMORY == 1 << 30 && before == ASLRuntime::DEFAULT_MEMORY, || format!("{before} at first"))?;
+        check(raised == 4 << 30, || format!("{raised}, not 4 GB"))?;
+        check(most == 64 << 30, || format!("{most}, not 64 GB"))
+    });
+}
+
+#[test]
+fn a_script_says_the_memory_it_holds() {
+    limited("AScriptSaysTheMemoryItHolds", Duration::from_secs(10), 512 * MB, |script| {
+        let before = script.memory_held();
+        count(script, "hoard", &[arg(64)])?; // 4 MB kept
+        ASLRuntime::collect();
+        let held = script.memory_held();
+        check(before >= 0 && held - before >= 4 * MB, || format!("held {before} then {held}"))
     });
 }

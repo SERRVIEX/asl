@@ -5,11 +5,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::bytecode::layout::Layout;
 use crate::forge::forge_exceptions::ForgeExceptions;
 use crate::forge::forge_instance::ForgeInstance;
 use crate::forge::forge_instruction::ForgeInstruction;
 use crate::forge::forge_limits::ForgeLimits;
 use crate::forge::forge_runtime::{ForgeCallee, ForgeGlobal, ForgeStack};
+use crate::forge::forge_types::ForgeTypes;
 use crate::forge::forge_values::ForgeValues;
 use crate::runtime::host_functions::HostBinding;
 use crate::runtime::runtime_rules::RuntimeRules;
@@ -44,6 +46,9 @@ impl ForgeHostCalls {
     pub const KIND_REAL: i32 = 1;
     pub const KIND_REFERENCE: i32 = 2;
     pub const KIND_NOTHING: i32 = 3;
+
+    /// A plain struct: this and its class's id.
+    pub const KIND_STRUCT: i32 = 4;
 
     /// The context a module's calls go to.
     pub fn attach(module: i32, context: Option<Rc<dyn ScriptContext>>) {
@@ -95,6 +100,7 @@ impl ForgeHostCalls {
     }
 
     // A call to a host function: D is the site
+    #[inline(never)]
     pub unsafe fn call(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let s = STATICS.get();
         let site = (*s).sites[(*ip).d as usize].clone().expect("a host call site");
@@ -115,13 +121,14 @@ impl ForgeHostCalls {
         };
         for i in 0..arguments.len() {
             let word = *f.add(site.words[i] as usize);
-            if site.kinds[i] != Self::KIND_REFERENCE {
+            let owner = (*(*f.add(ForgeStack::CALLEE_WORD) as *mut ForgeCallee)).owner;
+            if site.kinds[i] >= Self::KIND_STRUCT {
+                if word != 0 {
+                    arguments[i] = ForgeValues::struct_of(word as *mut u64, &ForgeTypes::type_of(site.kinds[i] - Self::KIND_STRUCT), owner);
+                }
+            } else if site.kinds[i] != Self::KIND_REFERENCE {
                 arguments[i] = Value::int(word as i64);
-            } else if !ForgeValues::try_value(
-                word as *mut u64,
-                &mut arguments[i],
-                (*(*f.add(ForgeStack::CALLEE_WORD) as *mut ForgeCallee)).owner,
-            ) {
+            } else if !ForgeValues::try_value(word as *mut u64, &mut arguments[i], owner) {
                 return ForgeExceptions::raise(
                     ip,
                     f,
@@ -158,7 +165,8 @@ impl ForgeHostCalls {
             Self::KIND_NOTHING => {}
             Self::KIND_REFERENCE => {
                 let made = ForgeValues::made(f, &produced, Some(&site.r#type));
-                if made.is_null() && !produced.is_null() {
+                let is_other = || Layout::struct_of(Some(&site.r#type)).is_some_and(|given| !ForgeValues::is_of(made, &given));
+                if if made.is_null() { !produced.is_null() } else { is_other() } {
                     return ForgeExceptions::raise(
                         ip,
                         f,

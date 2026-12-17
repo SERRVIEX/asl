@@ -99,12 +99,12 @@ internal static unsafe class ForgeExceptions
         }
 
         RuntimeLayout layout = RuntimeLayout.Of(symbol);
-        ulong* made = Sweeper.Allocate(f, 1 + layout.Shapes.Length, Sweeper.Header(Sweeper.KindObject, (ulong)ForgeTypes.Id(symbol)));
-        int at = MessageIndex(layout);
+        ulong* made = Sweeper.Allocate(f, layout.Size, Sweeper.Header(Sweeper.KindObject, (ulong)ForgeTypes.Id(symbol)));
+        int at = MessageWord(layout);
         if (at >= 0)
         {
             ForgeTemporaries.Hold(made);
-            made[1 + at] = (ulong)ForgeStrings.Make(f, message);
+            made[at] = (ulong)ForgeStrings.Make(f, message);
             ForgeTemporaries.Release(1);
         }
 
@@ -126,9 +126,9 @@ internal static unsafe class ForgeExceptions
         }
 
         TypeSymbol type = ForgeTypes.TypeOf(id);
-        int at = MessageIndex(RuntimeLayout.Of(type));
-        string message = at >= 0 && ForgeStrings.IsString((ulong*)exception[1 + at])
-            ? ForgeStrings.Span((ulong*)exception[1 + at]).ToString()
+        int at = MessageWord(RuntimeLayout.Of(type));
+        string message = at >= 0 && ForgeStrings.IsString((ulong*)exception[at])
+            ? ForgeStrings.Span((ulong*)exception[at]).ToString()
             : string.Empty;
         return (type.QualifiedName, message);
     }
@@ -137,13 +137,13 @@ internal static unsafe class ForgeExceptions
     public static string Outside(long index, long length, string what)
         => string.Create(CultureInfo.InvariantCulture, $"index {index} is outside {what} of {length}");
 
-    private static int MessageIndex(RuntimeLayout layout)
+    private static int MessageWord(RuntimeLayout layout)
     {
         foreach ((FieldSymbol field, int index) in layout.Indices)
         {
             if (string.Equals(field.Name, "_message", StringComparison.Ordinal))
             {
-                return index;
+                return layout.Words[index];
             }
         }
 

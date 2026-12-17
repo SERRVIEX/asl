@@ -1,24 +1,31 @@
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::script_object::{FieldShape, Widths};
-use super::value::{Address, SlotAddress, Value};
 use crate::bytecode::bytecode_type::{BytecodeType, BytecodeTypeKind};
 use crate::bytecode::layout::Layout;
+use crate::forge::forge_cells::{ForgeCell, ForgeCells};
 use crate::semantics::owned::Owned;
 use crate::semantics::r#type::ASLType;
-use crate::semantics::symbol::{FieldSymbol, Symbol, TypeSymbol};
+use crate::semantics::symbol::{AggregateKind, FieldSymbol, Symbol, TypeSymbol};
 
 thread_local! {
     static CACHE: RefCell<HashMap<TypeSymbol, Rc<RuntimeLayout>>> = RefCell::new(HashMap::new());
+
+    // The types being laid out, each a field of the one before
+    static LAYING: RefCell<HashSet<TypeSymbol>> = RefCell::new(HashSet::new());
 }
 
 /// Where a type's fields sit in one instance, and where its statics sit.
 ///
-/// Indices rather than byte offsets. The packing the compiler computes exists to save memory in a
-/// runtime that lays bytes out itself; here the platform does that, so what survives from the layout
-/// is the part that is *observable* — the order, and the width each field narrows to.
+/// A word a field, after the object's header; except a field that is a plain struct
+/// ([`RuntimeLayout::is_plain`]), which is that struct's own values, there in the object, one after
+/// another: no header, and nothing that points at them.
+///
+/// In memory a plain struct's values take what they need, as C#'s do ([`RuntimeLayout::places`]): a
+/// float four bytes, a flag one. Kept in a function's frame each is a word
+/// ([`RuntimeLayout::words`]), as every local is.
 ///
 /// Base class first, for the reason the byte layout has it that way: a base's indices must be valid
 /// through a derived instance, or code compiled against the base reads the wrong field through a
@@ -29,8 +36,16 @@ pub struct RuntimeLayout {
     shapes: Rc<[FieldShape]>,
     struct_fields: Vec<Option<TypeSymbol>>,
     references: Vec<bool>,
-    has_struct_fields: bool,
+    inline: Vec<bool>,
+    words: Vec<i32>,
+    size: i32,
+    places: Vec<i32>,
+    bytes: i32,
     indices: HashMap<FieldSymbol, i32>,
+    is_plain: bool,
+
+    // What a plain struct's address is a multiple of
+    alignment: i32,
 }
 
 impl RuntimeLayout {
@@ -56,12 +71,34 @@ impl RuntimeLayout {
         &self.references
     }
 
-    /// Whether any of them is one.
+    /// Whether each field's struct is here, in the object's own words, rather than behind the word it has.
     ///
-    /// Asked before the walk rather than during it. Most types have no struct field at all, and for
-    /// those the walk is a loop over every field of the type, on every allocation, to do nothing.
-    pub fn has_struct_fields(&self) -> bool {
-        self.has_struct_fields
+    /// A field says so itself: one declared a plain struct is. One declared a type parameter is not,
+    /// whatever the parameter turned out to be, so a generic class's fields are at the same words in all
+    /// that are made from it; nor is a generic struct, whose arguments its field may leave open.
+    pub fn inline(&self) -> &[bool] {
+        &self.inline
+    }
+
+    /// The word each field starts at, the object's header being word 0; a plain struct's in a frame.
+    pub fn words(&self) -> &[i32] {
+        &self.words
+    }
+
+    /// How many words an object takes, its header among them; a plain struct in a frame.
+    pub fn size(&self) -> i32 {
+        self.size
+    }
+
+    /// Where each field is in memory, from the header or the word before a plain struct's first value, and what it takes
+    /// there ([`ForgeCells`]).
+    pub fn places(&self) -> &[i32] {
+        &self.places
+    }
+
+    /// The bytes the fields take in memory.
+    pub fn bytes(&self) -> i32 {
+        self.bytes
     }
 
     /// Which index each field has.
@@ -69,13 +106,36 @@ impl RuntimeLayout {
         &self.indices
     }
 
-    fn new(
-        shapes: Rc<[FieldShape]>,
-        struct_fields: Vec<Option<TypeSymbol>>,
-        references: Vec<bool>,
-        indices: HashMap<FieldSymbol, i32>,
-    ) -> RuntimeLayout {
-        RuntimeLayout { shapes, struct_fields, references, has_struct_fields: false, indices }
+    /// The most words a plain struct has: one is copied wherever it goes.
+    pub const LARGEST_PLAIN: i32 = 255;
+
+    /// Whether a struct is only its values wherever it is kept: not generic, every struct in it plain
+    /// too, and not a very large one.
+    pub fn is_plain(r#type: &TypeSymbol) -> bool {
+        Self::may_be_plain(r#type) && RuntimeLayout::of(r#type).is_plain
+    }
+
+    fn may_be_plain(r#type: &TypeSymbol) -> bool {
+        r#type.aggregate_kind() == AggregateKind::Struct && r#type.type_parameters().is_empty() && r#type.instantiated_from().is_none()
+    }
+
+    /// The plain struct a value of a type is, or None.
+    pub fn plain_struct(r#type: Option<&ASLType>) -> Option<TypeSymbol> {
+        Layout::struct_of(r#type).filter(RuntimeLayout::is_plain)
+    }
+
+    /// The word a field of a type starts at, or -1 when the type does not have it.
+    pub fn word_of(r#type: Option<&TypeSymbol>, field: &FieldSymbol) -> i32 {
+        let Some(r#type) = r#type else { return -1 };
+        let layout = RuntimeLayout::of(r#type);
+        layout.indices.get(field).map_or(-1, |&index| layout.words[index as usize])
+    }
+
+    /// Where a field of a type is in memory ([`ForgeCells`]), or -1 when the type does not have it.
+    pub fn place_of(r#type: Option<&TypeSymbol>, field: &FieldSymbol) -> i32 {
+        let Some(r#type) = r#type else { return -1 };
+        let layout = RuntimeLayout::of(r#type);
+        layout.indices.get(field).map_or(-1, |&index| layout.places[index as usize])
     }
 
     /// Forgets the layouts of a script's classes, once the script is gone.
@@ -92,7 +152,13 @@ impl RuntimeLayout {
         let mut shapes = Vec::new();
         let mut structs = Vec::new();
         let mut references = Vec::new();
+        let mut inline = Vec::new();
+        let mut words = Vec::new();
+        let mut size = 1;
         let mut indices = HashMap::new();
+        if !LAYING.with(|laying| laying.borrow_mut().insert(r#type.clone())) {
+            panic!("struct '{}' contains itself by value", r#type.qualified_name());
+        }
 
         // Base first, so a base's indices are valid through a derived instance — code compiled
         // against the base would otherwise read the wrong field through a derived one. Each level
@@ -107,23 +173,110 @@ impl RuntimeLayout {
                     continue;
                 }
 
-                let resolved = RuntimeLayout::resolve(field.r#type(), &definition, &arguments);
+                let declared = field.r#type();
+                let resolved = RuntimeLayout::resolve(declared.clone(), &definition, &arguments);
                 indices.insert(field.clone(), shapes.len() as i32);
                 let bytecode = BytecodeType::of(Some(&resolved));
-                let nested = Layout::struct_of(Some(&resolved));
+                let mut nested = Layout::struct_of(Some(&resolved));
                 shapes.push(Widths::shape_of(&bytecode));
                 references.push(bytecode.kind == BytecodeTypeKind::Ptr && nested.is_none());
+
+                // A type parameter given a generic struct (`Two<int, Two<Vec, int>>`): that struct, its own arguments
+                // known, so the structs in it are there from the start
+                if nested.is_some() && declared.as_type_parameter().is_some() {
+                    nested = resolved.as_aggregate().and_then(|given| given.constructed()).or(nested);
+                }
+
                 structs.push(nested);
+                let plain = RuntimeLayout::plain_struct(Some(&declared));
+                inline.push(plain.is_some());
+                words.push(size);
+                size += plain.map_or(1, |held| RuntimeLayout::of(&held).size - 1);
             }
         }
 
-        let has_struct_fields = structs.iter().any(Option::is_some);
-        let mut layout = RuntimeLayout::new(shapes.into(), structs, references, indices);
-        layout.has_struct_fields = has_struct_fields;
+        LAYING.with(|laying| laying.borrow_mut().remove(r#type));
+
+        // Anything else holds its plain structs as memory does, in whole words
+        let is_plain =
+            Self::may_be_plain(r#type) && size - 1 <= Self::LARGEST_PLAIN && structs.iter().zip(&inline).all(|(held, &inline)| held.is_none() || inline);
+        if !is_plain {
+            size = 1;
+            for (i, word) in words.iter_mut().enumerate() {
+                *word = size;
+                size += match &structs[i] {
+                    Some(held) if inline[i] => ForgeCells::words_of(RuntimeLayout::of(held).bytes),
+                    _ => 1,
+                };
+            }
+        }
+
+        let mut layout = RuntimeLayout {
+            shapes: shapes.into(),
+            struct_fields: structs,
+            references,
+            inline,
+            places: words.iter().map(|word| ForgeCells::place(word * 8, ForgeCell::Word)).collect(),
+            bytes: (size - 1) * 8,
+            words,
+            size,
+            indices,
+            is_plain,
+            alignment: 8,
+        };
+        if is_plain {
+            layout.pack();
+        }
+
         let layout = Rc::new(layout);
 
         CACHE.with(|cache| cache.borrow_mut().insert(r#type.clone(), layout.clone()));
         layout
+    }
+
+    // Places a plain struct's fields as C# does: in order, each at a multiple of what it takes
+    fn pack(&mut self) {
+        let aligned = |at: i32, alignment: i32| (at + alignment - 1) / alignment * alignment;
+        let mut end = 0;
+        self.alignment = 1;
+        for i in 0..self.places.len() {
+            let held = self.struct_fields[i].as_ref().map(RuntimeLayout::of);
+            let cell = if self.references[i] || held.is_some() { ForgeCell::Word } else { Self::cell_of(self.shapes[i]) };
+            let (alignment, bytes) = held.map_or((ForgeCells::size_of(cell), ForgeCells::size_of(cell)), |held| (held.alignment, held.bytes));
+            end = aligned(end, alignment);
+            self.places[i] = ForgeCells::place(8 + end, cell);
+            end += bytes;
+            self.alignment = self.alignment.max(alignment);
+        }
+
+        self.bytes = aligned(end, self.alignment);
+    }
+
+    fn cell_of(shape: FieldShape) -> ForgeCell {
+        match shape.width {
+            1 => ForgeCell::Byte,
+            4 if shape.is_float => ForgeCell::Single,
+            4 => ForgeCell::Int,
+            _ => ForgeCell::Word,
+        }
+    }
+
+    /// Every value of a plain struct, those of the structs in it among them, in the order a frame has them: the place each
+    /// is at in memory.
+    pub(crate) fn values(&self) -> Vec<i32> {
+        let mut values = Vec::new();
+        for (i, &place) in self.places.iter().enumerate() {
+            match &self.struct_fields[i] {
+                Some(held) if self.inline[i] => {
+                    let inside = ForgeCells::offset_of(place) - 8;
+                    let held = RuntimeLayout::of(held).values().into_iter();
+                    values.extend(held.map(|value| ForgeCells::place(inside + ForgeCells::offset_of(value), ForgeCells::cell_of(value))));
+                }
+                _ => values.push(place),
+            }
+        }
+
+        values
     }
 
     /// Where one field sits, wherever in the chain it was declared: its index, or -1 when the type does not have it.
@@ -164,7 +317,7 @@ impl RuntimeLayout {
     /// whatever that parameter turned out to be, and everything else — an array of it, a nullable of
     /// it, an aggregate over it — is a reference however the arguments came out. Going deeper would
     /// mean interning types from a runtime that has no compilation to intern them into.
-    fn resolve(declared: ASLType, definition: &TypeSymbol, arguments: &[ASLType]) -> ASLType {
+    pub(crate) fn resolve(declared: ASLType, definition: &TypeSymbol, arguments: &[ASLType]) -> ASLType {
         let Some(parameter) = declared.as_type_parameter() else { return declared };
         if arguments.is_empty() {
             return declared;
@@ -182,92 +335,5 @@ impl RuntimeLayout {
         } else {
             declared.clone()
         }
-    }
-}
-
-/// Where a type's static fields live.
-///
-/// One block per type, made on first use. Statics are **not** inherited — they belong to the type
-/// that declared them — so this is one type's fields and not a chain's.
-pub struct StaticBlock {
-    indices: HashMap<FieldSymbol, i32>,
-    shapes: Vec<FieldShape>,
-    values: Rc<RefCell<Vec<Value>>>,
-    initialized: Cell<bool>,
-}
-
-impl StaticBlock {
-    /// Whether the type's static initialiser has run.
-    ///
-    /// Set before it runs, not after: a static initialiser that reaches its own type must find the
-    /// block half-filled rather than start it again and recurse forever.
-    pub fn initialized(&self) -> bool {
-        self.initialized.get()
-    }
-
-    /// Says whether the type's static initialiser has run.
-    pub fn set_initialized(&self, value: bool) {
-        self.initialized.set(value);
-    }
-
-    /// Creates the block for one type.
-    pub fn new(r#type: &TypeSymbol) -> StaticBlock {
-        let mut indices = HashMap::new();
-        let mut shapes = Vec::new();
-        let members = r#type.members_ref();
-        for member in members.iter() {
-            let Symbol::Field(field) = member else { continue };
-            if !field.is_static() {
-                continue;
-            }
-
-            indices.insert(field.clone(), shapes.len() as i32);
-            shapes.push(Widths::shape_of(&BytecodeType::of(Some(&field.r#type()))));
-        }
-
-        let values = Rc::new(RefCell::new(vec![Value::default(); shapes.len()]));
-        StaticBlock { indices, shapes, values, initialized: Cell::new(false) }
-    }
-
-    /// Where one static sits, or -1.
-    pub fn index_of(&self, field: &FieldSymbol) -> i32 {
-        self.indices.get(field).copied().unwrap_or(-1)
-    }
-
-    /// Reads one static by index.
-    pub fn at(&self, index: i32) -> Value {
-        self.values.borrow()[index as usize].clone()
-    }
-
-    /// Writes one static by index, narrowed to its declared width.
-    pub fn put_at(&self, index: i32, value: Value) {
-        self.values.borrow_mut()[index as usize] = Widths::narrow(value, self.shapes[index as usize]);
-    }
-
-    /// The location one static occupies, by index: somewhere that can be read and written.
-    pub fn address_at(&self, index: i32) -> Rc<Address> {
-        Rc::new(Address::Slot(SlotAddress::new(self.values.clone(), index)))
-    }
-
-    /// Reads one static.
-    pub fn read(&self, field: &FieldSymbol) -> Value {
-        match self.indices.get(field) {
-            Some(&index) => self.values.borrow()[index as usize].clone(),
-            None => Value::default(),
-        }
-    }
-
-    /// Writes one static, narrowed to its declared width.
-    pub fn write(&self, field: &FieldSymbol, value: Value) {
-        if let Some(&index) = self.indices.get(field) {
-            self.values.borrow_mut()[index as usize] = Widths::narrow(value, self.shapes[index as usize]);
-        }
-    }
-
-    /// The location one static occupies, or null when the type does not declare it.
-    pub fn address_of(&self, field: &FieldSymbol) -> Option<Rc<Address>> {
-        self.indices
-            .get(field)
-            .map(|&index| Rc::new(Address::Slot(SlotAddress::new(self.values.clone(), index))))
     }
 }

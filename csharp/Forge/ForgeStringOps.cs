@@ -445,15 +445,14 @@ internal static unsafe class ForgeStringOps
     // Equals and GetHashCode of a reference: as text for strings, by identity for anything else
     public static ForgeInstruction* ReferenceEquals(ForgeInstruction* ip, ulong* f)
     {
-        ulong* left = S(f, ip->B);
-        ulong* right = S(f, ip->C);
-        bool equal = ForgeStrings.IsString(left) && ForgeStrings.IsString(right)
-            ? ForgeStrings.Span(left).SequenceEqual(ForgeStrings.Span(right))
-            : IsBox(left) && IsBox(right) ? left[1] == right[1]
-            : left == right;
-        f[ip->A] = equal ? 1UL : 0UL;
+        f[ip->A] = SameValue(S(f, ip->B), S(f, ip->C)) ? 1UL : 0UL;
         return ip + 1;
     }
+
+    internal static bool SameValue(ulong* left, ulong* right)
+        => ForgeStrings.IsString(left) && ForgeStrings.IsString(right) ? ForgeStrings.Same(left, right)
+            : IsBox(left) && IsBox(right) ? left[1] == right[1]
+            : left == right;
 
     // `7.equals(other)` with `other` an `any`: a number is equal to a box of the same value, as two boxes are
     public static ForgeInstruction* NumberEqualsBox(ForgeInstruction* ip, ulong* f)
@@ -465,14 +464,15 @@ internal static unsafe class ForgeStringOps
 
     public static ForgeInstruction* ReferenceHash(ForgeInstruction* ip, ulong* f)
     {
-        ulong* block = S(f, ip->B);
-        long hash = block == null ? 0L.GetHashCode()
+        f[ip->A] = (ulong)HashOf(S(f, ip->B));
+        return ip + 1;
+    }
+
+    internal static long HashOf(ulong* block)
+        => block == null ? 0L.GetHashCode()
             : ForgeStrings.IsString(block) ? ForgeStrings.Hash(block)
             : IsBox(block) ? ((long)block[1]).GetHashCode()
             : ((ulong)block).GetHashCode();
-        f[ip->A] = (ulong)hash;
-        return ip + 1;
-    }
 
     // CompareTo of a reference: strings by their characters, boxed numbers by value, null first; an
     // object with no CompareTo of its own cannot be ordered
@@ -533,8 +533,8 @@ internal static unsafe class ForgeStringOps
     private static ForgeInstruction* Unsupported(ForgeInstruction* ip, ulong* f, string what)
         => ForgeExceptions.Raise(ip, f, "System.NotImplementedException", ForgeExceptions.Unsupported + what);
 
-    private static bool Same(ulong* left, ulong* right)
-        => left == right || (left != null && right != null && ForgeStrings.Span(left).SequenceEqual(ForgeStrings.Span(right)));
+    internal static bool Same(ulong* left, ulong* right)
+        => left == right || (left != null && right != null && ForgeStrings.Same(left, right));
 
     // A code-point index as a UTF-16 offset: the same number when the text has no surrogate pairs
     private static int Units(ulong* source, ReadOnlySpan<char> text, long points)

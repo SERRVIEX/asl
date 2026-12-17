@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace ASL.Forge;
 
@@ -26,9 +28,31 @@ internal static unsafe class ForgeDynamic
     // Only declared field metadata is cached: an object's current value and its added properties are always read.
     private static readonly FieldSite?[] Sites = new FieldSite[256];
 
+    // The declared fields found last, by the instruction that asked and the class it met: no name is compared
+    private const int HitCount = 512;
+    private static readonly FieldHit* Hits = (FieldHit*)NativeMemory.AllocZeroed(HitCount, (nuint)sizeof(FieldHit));
+
     // Get: A the result, B the value. A member it has not is null
     public static ForgeInstruction* Get(ForgeInstruction* ip, ulong* f)
-        => Read(ip, f, (ulong*)f[ip->B], ForgeExceptions.NameOf((int)(nint)ip->Table));
+    {
+        var target = (ulong*)f[ip->B];
+        FieldHit* hit = HitOf(ip, f, target);
+        if (hit != null && hit->Kind != BytecodeTypeKind.Struct)
+        {
+            ulong word = ForgeCells.Read(target, hit->Place);
+            if (hit->Kind != BytecodeTypeKind.Ptr)
+            {
+                ulong* box = Sweeper.Allocate(f, 2, Sweeper.Header(Sweeper.KindBox, hit->Tag));
+                box[1] = word;
+                word = (ulong)box;
+            }
+
+            f[ip->A] = word;
+            return ip + 1;
+        }
+
+        return Read(ip, f, target, ForgeExceptions.NameOf((int)(nint)ip->Table));
+    }
 
     // A single-use read immediately unboxed: a declared primitive needs no temporary heap box.
     // Keep the original unbox next in memory, so every other receiver follows exactly the old path.
@@ -36,29 +60,125 @@ internal static unsafe class ForgeDynamic
         where TFit : struct, IFitInt
     {
         var target = (ulong*)f[ip->B];
-        string name = ForgeExceptions.NameOf((int)(nint)ip->Table);
-        if (target != null && FieldOf(ip, f, target, name) is { } field
-            && field.Kind is not (BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct)
-            && field.Type.Kind is TypeKind.Bool or TypeKind.Byte or TypeKind.Char or TypeKind.Int
-                or TypeKind.Long or TypeKind.Float or TypeKind.Double)
+        FieldHit* hit = HitOf(ip, f, target);
+        if (hit != null && hit->Number)
         {
             ForgeInstruction* unbox = ip + 1;
-            ulong? fitted = FitNumber((uint)ForgeCasts.Tag(field.Type), target[field.Word],
-                (BytecodeTypeKind)(unbox->D & 0xFF), unbox->D == ForgeCasts.CharTag);
-            if (fitted is { } word)
+            ulong word = ForgeCells.Read(target, hit->Place);
+            var wanted = (BytecodeTypeKind)(unbox->D & 0xFF);
+            ulong? fitted = hit->Kind == wanted ? word : FitNumber(hit->Tag, word, wanted, unbox->D == ForgeCasts.CharTag);
+            if (fitted is { } fit)
             {
                 f[ip->A] = 0; // release any box left by an earlier fallback at this loop site
-                f[unbox->A] = TFit.Fit((long)word);
+                f[unbox->A] = TFit.Fit((long)fit);
                 return ip + 2;
             }
         }
 
-        return Read(ip, f, target, name);
+        return Read(ip, f, target, ForgeExceptions.NameOf((int)(nint)ip->Table));
     }
 
     // Set: B the object, C the value
     public static ForgeInstruction* Set(ForgeInstruction* ip, ulong* f)
-        => Write(ip, f, (ulong*)f[ip->B], ForgeExceptions.NameOf((int)(nint)ip->Table), (ulong*)f[ip->C]);
+    {
+        var target = (ulong*)f[ip->B];
+        var value = (ulong*)f[ip->C];
+        FieldHit* hit = HitOf(ip, f, target);
+        if (hit != null)
+        {
+            if (hit->Open)
+            {
+                ForgeCells.Write(target, hit->Place, (ulong)value);
+                return ip + 1;
+            }
+
+            if (hit->Number && value != null && Sweeper.KindOf(*value) == Sweeper.KindBox && (uint)*value == hit->Tag)
+            {
+                ForgeCells.Write(target, hit->Place, value[1]);
+                return ip + 1;
+            }
+        }
+
+        return Write(ip, f, target, ForgeExceptions.NameOf((int)(nint)ip->Table), value);
+    }
+
+    // What is written in a struct read out of a place (`data.pos.x = 1`) is written in that place: the struct read (C)
+    // copied back over the one it is a copy of, in an object (B, by the instruction's name). What was read is no such
+    // copy: nothing
+    public static ForgeInstruction* SetBack(ForgeInstruction* ip, ulong* f)
+    {
+        var value = (ulong*)f[ip->C];
+        if (IsStruct(value)) Back(ip, f, (ulong*)f[ip->B], ForgeExceptions.NameOf((int)(nint)ip->Table), value);
+        return ip + 1;
+    }
+
+    // The same for an array's element (`list[0].x = 1`): C its index, D the struct
+    public static ForgeInstruction* SetItemBack(ForgeInstruction* ip, ulong* f)
+    {
+        var value = (ulong*)f[ip->D];
+        var owner = (ulong*)f[ip->B];
+        var indices = (ulong*)f[ip->C];
+        if (!IsStruct(value) || !IsList(indices) || indices[1] != 1) return ip + 1;
+        var at = (ulong*)indices[2];
+        if (Key(at) is { } member && !IsPosition(owner, member))
+        {
+            Back(ip, f, owner, member, value);
+            return ip + 1;
+        }
+
+        if (Sweeper.KindOf(*owner) != Sweeper.KindArray || ItemKind(owner) != BytecodeTypeKind.Struct || !IsOf(value, ForgeArrays.StructOf(*owner))
+            || !Position(ip, f, owner, at, out long index, out _)) return ip + 1;
+        ForgeStructs.WriteElement(f, owner, index, value);
+        return ip + 1;
+    }
+
+    private static bool IsStruct(ulong* value)
+        => value != null && Sweeper.KindOf(*value) == Sweeper.KindObject && (uint)*value is not 0 and < ForgeCasts.BoxTag
+            && ForgeTypes.TypeOf((int)(uint)*value).AggregateKind == AggregateKind.Struct;
+
+    private static void Back(ForgeInstruction* ip, ulong* f, ulong* target, string name, ulong* value)
+    {
+        if (FieldOf(ip, f, target, name) is not { Kind: BytecodeTypeKind.Struct } field) return;
+        var inside = field.Inline == 0 ? (ulong*)ForgeCells.Read(target, field.Place) : ForgeCells.Inside(target, field.Place);
+        if (inside != null && IsOf(value, field.Inline == 0 ? (int)(uint)*inside : field.Inline)) ForgeStructs.CopyDeep(f, inside, value);
+    }
+
+    /// <summary>The field the instruction's own name is in an object of this class, or null for none (or no object).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static FieldHit* HitOf(ForgeInstruction* ip, ulong* f, ulong* target)
+    {
+        if (target == null) return null;
+        ulong receiver = *target & ReceiverBits;
+        FieldHit* hit = Hits + HitAt(ip, receiver);
+        return hit->Address == ip && hit->Receiver == receiver ? hit : Learn(ip, f, target);
+    }
+
+    /// <summary>A header's kind and class: what a hit was found for.</summary>
+    internal const ulong ReceiverBits = 0x3F_FFFF_FFFF;
+
+    /// <summary>Where an instruction's hit on a receiver is, in a table of 512.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int HitAt(ForgeInstruction* ip, ulong receiver)
+        => (int)(((nuint)ip >> 3 ^ (nuint)ip >> 12 ^ (nuint)receiver ^ (nuint)receiver >> 9) & (HitCount - 1));
+
+    // Only by the name the instruction itself has: `o[key]` reads by another each time
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static FieldHit* Learn(ForgeInstruction* ip, ulong* f, ulong* target)
+    {
+        if (FieldOf(ip, f, target, ForgeExceptions.NameOf((int)(nint)ip->Table)) is not { } field) return null;
+        ulong receiver = *target & ReceiverBits;
+        bool number = field.Kind is not (BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct);
+        FieldHit* hit = Hits + HitAt(ip, receiver);
+        *hit = new FieldHit
+        {
+            Address = ip, Receiver = receiver, Place = field.Place, Kind = field.Kind,
+            Tag = number ? (uint)ForgeCasts.Tag(field.Type) : 0,
+            Number = number && field.Type.Kind is (TypeKind.Bool or TypeKind.Byte or TypeKind.Char or TypeKind.Int
+                or TypeKind.Long or TypeKind.Float or TypeKind.Double),
+            Open = field.Kind == BytecodeTypeKind.Ptr && field.Type.Kind == TypeKind.Any,
+        };
+        return hit;
+    }
 
     /// <summary>Forgets what was found of a script's classes, once the script is gone.</summary>
     public static void Forget(Owned owned)
@@ -69,6 +189,7 @@ internal static unsafe class ForgeDynamic
         }
 
         Array.Clear(Sites);
+        new Span<FieldHit>(Hits, HitCount).Clear();
         ForgeDynamicCalls.ForgetTypes();
         ForgeStyleChanges.Forget();
         ForgeJSONPlans.Forget();
@@ -79,6 +200,7 @@ internal static unsafe class ForgeDynamic
     {
         for (int i = 0; i < Sites.Length; i++)
             if (Sites[i]?.Module == module) Sites[i] = null;
+        new Span<FieldHit>(Hits, HitCount).Clear();
     }
 
     /// <summary>A boxed value's text, as the value's own type writes it.</summary>
@@ -203,6 +325,13 @@ internal static unsafe class ForgeDynamic
             return ip + 1;
         }
 
+        // A struct: a copy of its own, as a field's is
+        if (kind == BytecodeTypeKind.Struct)
+        {
+            f[ip->A] = (ulong)ForgeStructs.ReadElement(f, array, index);
+            return ip + 1;
+        }
+
         ulong word = kind switch
         {
             BytecodeTypeKind.I1 or BytecodeTypeKind.I8 => ByteElement.Load(data, index),
@@ -240,6 +369,17 @@ internal static unsafe class ForgeDynamic
             return ip + 1;
         }
 
+        if (kind == BytecodeTypeKind.Struct)
+        {
+            if (!IsOf(value, ForgeArrays.StructOf(*array)))
+            {
+                return ForgeExceptions.Raise(ip, f, "System.InvalidCastException", $"an array of '{ForgeArrays.Element(array)}' cannot hold {Describe(value)}");
+            }
+
+            ForgeStructs.WriteElement(f, array, index, value);
+            return ip + 1;
+        }
+
         if (FitNumber(value, kind, ForgeArrays.Element(array).Kind == TypeKind.Char) is not { } word)
         {
             return ForgeExceptions.Raise(ip, f, "System.InvalidCastException", $"an array of {NumberType(kind)} cannot hold {Describe(value)}");
@@ -273,10 +413,12 @@ internal static unsafe class ForgeDynamic
             RuntimeLayout layout = RuntimeLayout.Of(type);
             foreach ((FieldSymbol field, int index) in layout.Indices.OrderBy(i => i.Value))
             {
-                if (layout.StructFields[index] is not null || field.IsOptional && layout.References[index] && part[1 + index] == 0) continue;
-                (string, ASLType, ulong) entry = (field.Name, Resolved(field.Type, type), part[1 + index]);
-                int at = fields.FindIndex(e => e.Name == field.Name);
-                if (at >= 0) fields[at] = entry;
+                int place = layout.Places[index];
+                ulong word = layout.Inline[index] ? (ulong)ForgeCells.Inside(part, place) : ForgeCells.Read(part, place);
+                if (field.IsOptional && layout.References[index] && word == 0) continue;
+                (string, ASLType, ulong) entry = (field.Name, Resolved(field.Type, type), word);
+                int same = fields.FindIndex(e => e.Name == field.Name);
+                if (same >= 0) fields[same] = entry;
                 else fields.Add(entry);
             }
             ReadOnlySpan<ulong> pairs = ForgeProperties.Pairs(part);
@@ -293,13 +435,14 @@ internal static unsafe class ForgeDynamic
         TypeSymbol made = ForgeJSONObjects.ShapeOf([.. fields.Select(e => (e.Name, e.Type))]);
         RuntimeLayout shape = RuntimeLayout.Of(made);
         ForgeTemporaries.Hold(parts);
-        ulong* block = Sweeper.Allocate(f, 1 + shape.Shapes.Length, Sweeper.Header(Sweeper.KindObject, (ulong)ForgeTypes.Id(made)));
-        ForgeTemporaries.Release(1);
+        ulong* block = ForgeStructs.Make(f, made);
+        ForgeTemporaries.Hold(block);
         foreach ((FieldSymbol field, int index) in shape.Indices)
         {
-            block[1 + index] = fields.Find(e => e.Name == field.Name).Word;
+            ForgeStructs.WriteField(f, block, shape, index, fields.Find(e => e.Name == field.Name).Word);
         }
 
+        ForgeTemporaries.Release(2);
         f[ip->A] = (ulong)block;
         return ip + 1;
     }
@@ -334,7 +477,7 @@ internal static unsafe class ForgeDynamic
                 RuntimeLayout layout = RuntimeLayout.Of(type);
                 foreach ((FieldSymbol field, int index) in layout.Indices.OrderBy(p => p.Value))
                 {
-                    if (field.IsOptional && layout.References[index] && value[1 + index] == 0) continue;
+                    if (field.IsOptional && layout.References[index] && ForgeCells.Read(value, layout.Places[index]) == 0) continue;
                     keys.Add(field.Name);
                 }
                 ReadOnlySpan<ulong> pairs = ForgeProperties.Pairs(value);
@@ -361,12 +504,12 @@ internal static unsafe class ForgeDynamic
         return ip + 1;
     }
 
-    /// <summary>An array of numbers (or flags, or characters) as an <c>any[]</c> of their boxes, made anew; an array of
-    /// references as it is: an array held in an any given where an <c>any[]</c> is wanted.</summary>
+    /// <summary>An array of numbers (or flags, or characters, or structs) as an <c>any[]</c> of their boxes, made anew; an
+    /// array of references as it is: an array held in an any given where an <c>any[]</c> is wanted.</summary>
     internal static ulong* BoxedItems(ulong* f, ulong* array)
     {
         BytecodeTypeKind kind = ItemKind(array);
-        if (kind is BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct) return array;
+        if (kind == BytecodeTypeKind.Ptr) return array;
         ASLType element = ForgeArrays.Element(array);
         int length = (int)array[1];
         ulong* made = Sweeper.Allocate(f, 2 + length, Sweeper.Header(Sweeper.KindArray, ForgeArrays.Info(TypeKind.Any)));
@@ -378,6 +521,12 @@ internal static unsafe class ForgeDynamic
             byte* data = (byte*)(array + 2);
             for (int i = 0; i < length; i++)
             {
+                if (kind == BytecodeTypeKind.Struct)
+                {
+                    made[2 + i] = (ulong)ForgeStructs.ReadElement(f, array, i);
+                    continue;
+                }
+
                 ulong word = kind switch
                 {
                     BytecodeTypeKind.I1 or BytecodeTypeKind.I8 => ByteElement.Load(data, i),
@@ -404,14 +553,14 @@ internal static unsafe class ForgeDynamic
             return ForgeProperties.Get(target, name, out value);
         }
 
-        ulong word = target[field.Word];
+        ulong word = ForgeCells.Read(target, field.Place);
         if (field.Kind == BytecodeTypeKind.Ptr)
         {
             value = word;
         }
         else if (field.Kind == BytecodeTypeKind.Struct)
         {
-            value = word == 0 ? 0 : (ulong)ForgeStructs.Copied(f, (ulong*)word);
+            value = (ulong)StructOf(f, target, field);
         }
         else
         {
@@ -577,7 +726,7 @@ internal static unsafe class ForgeDynamic
             return ip + 1;
         }
 
-        ulong word = target[field.Word];
+        ulong word = ForgeCells.Read(target, field.Place);
         if (field.Kind == BytecodeTypeKind.Ptr)
         {
             f[ip->A] = word;
@@ -587,7 +736,7 @@ internal static unsafe class ForgeDynamic
         // A struct inside: a copy of its own, as reading a struct gives one (what the `any` is handed cannot change it)
         if (field.Kind == BytecodeTypeKind.Struct)
         {
-            f[ip->A] = word == 0 ? 0 : (ulong)ForgeStructs.Copied(f, (ulong*)word);
+            f[ip->A] = (ulong)StructOf(f, target, field);
             return ip + 1;
         }
 
@@ -615,13 +764,13 @@ internal static unsafe class ForgeDynamic
         // A struct inside: the struct given copied into it, when it is one of its class
         if (field.Kind == BytecodeTypeKind.Struct)
         {
-            var inside = (ulong*)target[field.Word];
-            if (value == null || inside == null || Sweeper.KindOf(*value) != Sweeper.KindObject || (*value & 0xFFFFFFFF) != (*inside & 0xFFFFFFFF))
+            var inside = field.Inline == 0 ? (ulong*)ForgeCells.Read(target, field.Place) : ForgeCells.Inside(target, field.Place);
+            if (inside == null || !IsOf(value, field.Inline == 0 ? (int)(uint)*inside : field.Inline))
             {
                 return ForgeExceptions.Raise(ip, f, "System.InvalidCastException", $"'{name}' is a '{field.Type}' and cannot hold {Describe(value)}");
             }
 
-            ForgeStructs.CopyDeep(inside, value);
+            ForgeStructs.CopyDeep(f, inside, value);
             return ip + 1;
         }
 
@@ -633,9 +782,21 @@ internal static unsafe class ForgeDynamic
             return ForgeExceptions.Raise(ip, f, "System.InvalidCastException", $"'{name}' is a '{field.Type}' and cannot hold {Describe(value)}");
         }
 
-        target[field.Word] = word;
+        ForgeCells.Write(target, field.Place, word);
         return ip + 1;
     }
+
+    // A struct an object holds, as a copy of its own
+    private static ulong* StructOf(ulong* f, ulong* target, Found field)
+    {
+        if (field.Inline != 0) return ForgeStructs.Boxed(f, ForgeCells.Inside(target, field.Place), field.Inline);
+        var held = (ulong*)ForgeCells.Read(target, field.Place);
+        return held == null ? null : ForgeStructs.Copied(f, held);
+    }
+
+    // Whether a value is an object of exactly this class
+    private static bool IsOf(ulong* value, int type)
+        => value != null && Sweeper.KindOf(*value) == Sweeper.KindObject && (int)(uint)*value == type;
 
     private static ForgeInstruction* Boxed(ForgeInstruction* ip, ulong* f, ulong word, BytecodeTypeKind kind, ASLType? type = null)
     {
@@ -699,7 +860,8 @@ internal static unsafe class ForgeDynamic
             BytecodeTypeKind kind = layout.StructFields[index] is not null ? BytecodeTypeKind.Struct
                 : layout.References[index] ? BytecodeTypeKind.Ptr
                 : BytecodeType.Of(held).Kind;
-            found[field.Name] = new Found(1 + index, kind, held);
+            found[field.Name] = new Found(layout.Places[index], kind, held,
+                layout.Inline[index] ? ForgeTypes.Id(layout.StructFields[index]!) : 0);
         }
 
         Fields[type] = found;
@@ -717,8 +879,7 @@ internal static unsafe class ForgeDynamic
             return field.Type switch
             {
                 { Kind: TypeKind.String } => kind == Sweeper.KindString ? (ulong)value : null,
-                ArrayType array => kind == Sweeper.KindArray
-                    && ((*value & Sweeper.ArrayOfReferences) != 0) == (BytecodeType.Of(array.Element).Kind == BytecodeTypeKind.Ptr) ? (ulong)value : null,
+                ArrayType array => kind == Sweeper.KindArray && HoldsItemsOf(value, array.Element) ? (ulong)value : null,
                 AggregateType { Definition: var wanted } => kind is Sweeper.KindObject or Sweeper.KindDelegate
                     && (*value & 0xFFFFFFFF) is var id and > 0 and < ForgeCasts.BoxTag
                     && RuntimeRules.Derives(ForgeTypes.TypeOf((int)id), wanted) ? (ulong)value : null,
@@ -728,6 +889,11 @@ internal static unsafe class ForgeDynamic
 
         return FitNumber(value, field.Kind, field.Type?.Kind == TypeKind.Char);
     }
+
+    /// <summary>Whether an array's items are laid out as those of an array of this: code that knows it as one can read it.</summary>
+    internal static bool HoldsItemsOf(ulong* array, ASLType element)
+        => Layout.StructOf(element) is not null
+            ? (uint)*array == (uint)ForgeArrays.Info(element) : ItemKind(array) == BytecodeType.Of(element).Kind;
 
     private static bool IsPosition(ulong* target, string key)
         => target != null && Sweeper.KindOf(*target) == Sweeper.KindArray && long.TryParse(key, out _);
@@ -832,9 +998,23 @@ internal static unsafe class ForgeDynamic
         };
     }
 
-    private readonly record struct Found(int Word, BytecodeTypeKind Kind, ASLType Type);
+    // Inline: the class of a struct in the object's own words, 0 for anything else
+    private readonly record struct Found(int Place, BytecodeTypeKind Kind, ASLType Type, int Inline);
 
     private readonly record struct FieldEntry(TypeSymbol? Type, string? Name, Found? Field);
+
+    private struct FieldHit
+    {
+        public ForgeInstruction* Address;
+        public ulong Receiver;
+        public int Place;
+        public uint Tag;
+        public BytecodeTypeKind Kind;
+
+        // A plain number or flag, and a field that holds anything
+        public bool Number;
+        public bool Open;
+    }
 
     private sealed class FieldSite
     {

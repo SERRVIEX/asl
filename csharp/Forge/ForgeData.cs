@@ -34,10 +34,10 @@ internal static unsafe class ForgeData
         {
             Type = type;
             RuntimeLayout layout = RuntimeLayout.Of(type);
-            Words = layout.Shapes.Length;
+            Words = layout.Size - 1;
             foreach ((FieldSymbol field, int index) in layout.Indices)
             {
-                _fields[field.Name] = 1 + index;
+                _fields[field.Name] = layout.Words[index];
                 if (field.Type is ArrayType array) _elements[field.Name] = array.Element;
             }
         }

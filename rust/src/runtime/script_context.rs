@@ -125,12 +125,6 @@ impl dyn ScriptContext {
     pub(crate) fn new_instance_in(r#type: TypeSymbol, layout: &RuntimeLayout) -> Rc<ScriptInstance> {
         let instance = Rc::new(ScriptInstance::new(Some(r#type), layout.shapes().clone()));
 
-        // Asked once rather than per field. Most types have no struct field, and for those this walk
-        // was a loop over every field of the type, on every allocation, to do nothing at all.
-        if !layout.has_struct_fields() {
-            return instance;
-        }
-
         for (i, nested) in layout.struct_fields().iter().enumerate() {
             if let Some(nested) = nested {
                 let made = <dyn ScriptContext>::new_instance(Some(nested.clone())).map(|made| made as Rc<dyn ScriptObject>);

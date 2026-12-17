@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use crate::forge::forge_cells::ForgeCells;
 use crate::forge::forge_arrays::ForgeArrays;
 use crate::forge::forge_foreign::ForgeForeign;
 use crate::forge::forge_json_objects::ShapeSweep;
@@ -20,29 +21,38 @@ use crate::forge::forge_types::ForgeTypes;
 /// to scan it (a class id, or how an array's elements are kept), a mark bit, and a bit for blocks that
 /// are never collected (a function's string constants). A reference is the block's address; null is 0.
 ///
-/// Small blocks come from pages of one size each: an allocation takes a cell off that
-/// size's free list, or carves the next one off the current page. Large ones are allocated alone.
+/// Small blocks come from pages of one size each, aligned to what they take: an allocation takes the next cell
+/// of that size's run of free ones, side by side and cleared together. Large ones are allocated alone.
 ///
 /// The collector is a precise mark and sweep that never moves anything. Its roots are the frames on
 /// Forge's stack — each function says which of its words hold references (ForgeCallee.ReferenceWords) —
-/// and the static fields of every module; it runs when enough has been allocated since the last time,
+/// and the static fields of every module. What a frame holds may point inside a block (a struct in an object's
+/// or an array's own words, a field handed out by address): the page it is on, or the large block it is in, says
+/// which. A word of the heap never does. It runs when enough has been allocated since the last time,
 /// from the allocation that tips it over, before that allocation is made.
 ///
 /// The sweep is lazy, as Go's and Boehm's are: a collection marks, counts what it reached (a small
-/// block's size class rides in its header) and sweeps only the large blocks; each page of small ones is
-/// swept when its size runs out of free cells, by the allocation that needs one. A pause is the mark,
-/// and the sweep is spread over the allocations after it, on pages about to be used anyway.
+/// block's size class rides in its header) and sweeps only the large blocks; a page of small ones is
+/// swept a run at a time, by the allocation that needs the next one. A pause is the mark,
+/// and the sweep is spread over the allocations after it, on cells about to be used anyway.
 pub struct Sweeper;
 
 // The C# class's static fields
 struct SweeperStatics {
-    free: Vec<*mut u64>,
-    current: Vec<Option<usize>>,
-
-    // For each size, the first of its pages the last collection left unswept (all of them when it is the count)
-    unswept: Vec<usize>,
-    pages: Vec<Vec<Page>>,
+    // A run of free cells for each size, and the size's pages (the address of each)
+    runs: [Run; CELL_WORDS.len()],
+    pages: Vec<Vec<usize>>,
     large: Vec<(usize, i64, i64)>,
+
+    // Every page by its address, open addressing: the page's number (0 for none), and its size class. What finds the
+    // block an address is inside
+    page_keys: Vec<usize>,
+    page_sizes: Vec<u8>,
+    page_count: usize,
+
+    // The large blocks in order of address (where each starts and ends), made by the first mark of a collection that asks
+    large_sorted: Vec<(usize, usize)>,
+    is_large_sorted: bool,
 
     // Large blocks a collection freed, kept by size (sixteen buckets per doubling) for the next ones: a
     // frame that makes the same big lists every time takes them back instead of asking the system for
@@ -53,6 +63,10 @@ struct SweeperStatics {
     embedded_marks: Vec<usize>,
     large_kept_bytes: i64,
     allocated: i64,
+
+    // What marking counts: the bytes of the owner whose blocks it is meeting, and of all
+    kept_owner: i32,
+    kept_bytes: i64,
     marked: i64,
     total: i64,
     allocations: i64,
@@ -71,21 +85,26 @@ struct SweeperStatics {
 }
 
 static STATICS: ForgeGlobal<SweeperStatics> = ForgeGlobal::new(|| SweeperStatics {
-    free: vec![std::ptr::null_mut(); CELL_WORDS.len()],
-    current: vec![None; CELL_WORDS.len()],
-    unswept: vec![0; CELL_WORDS.len()],
+    runs: Run::ALL,
     pages: (0..CELL_WORDS.len()).map(|_| Vec::new()).collect(),
     large: Vec::new(),
+    page_keys: vec![0; 256],
+    page_sizes: vec![0; 256],
+    page_count: 0,
+    large_sorted: Vec::new(),
+    is_large_sorted: false,
     large_kept: HashMap::new(),
     static_roots: Vec::new(),
     mark_stack: Vec::new(),
     embedded_marks: Vec::new(),
     large_kept_bytes: 0,
     allocated: 0,
+    kept_owner: -1,
+    kept_bytes: 0,
     marked: 0,
     total: 0,
     allocations: 0,
-    threshold: 8 << 20,
+    threshold: 16 << 20,
     budget_owner: -1,
     budget: 0,
     budget_given: 0,
@@ -95,7 +114,8 @@ static STATICS: ForgeGlobal<SweeperStatics> = ForgeGlobal::new(|| SweeperStatics
     peak_live: 0,
 });
 
-const PAGE_BYTES: usize = 16 * 1024;
+const PAGE_SHIFT: u32 = 14;
+const PAGE_BYTES: usize = 1 << PAGE_SHIFT;
 const LARGEST_CELL_WORDS: i64 = 256;
 const LARGE_KEPT_LIMIT: i64 = 64 << 20;
 const LARGEST_KEPT: i64 = 16 << 20;
@@ -133,6 +153,9 @@ impl Sweeper {
     // An array's info: how wide its elements are, and whether they are references
     pub const ARRAY_OF_REFERENCES: u64 = 1u64 << 8;
 
+    /// An array whose elements are plain structs, each its words and nothing more: how many is the array's width.
+    pub const ARRAY_OF_STRUCTS: u64 = 1u64 << 9;
+
     /// How many collections have run.
     pub fn collections() -> i32 {
         unsafe { (*STATICS.get()).collections }
@@ -147,7 +170,7 @@ impl Sweeper {
     pub fn allocated() -> i64 {
         unsafe {
             let s = STATICS.get();
-            (*s).total + (*s).allocated
+            (*s).total + (*s).allocated + (*s).budget_given - (*s).budget
         }
     }
 
@@ -205,63 +228,76 @@ impl Sweeper {
     ///
     /// `frame`: the frame allocating, the innermost one, where the walk of the stack ends. `words`: its
     /// size in words, the header included. `header`: its header.
-    pub unsafe fn allocate(frame: *mut u64, words: i64, mut header: u64) -> *mut u64 {
-        let s = STATICS.get();
-        let bytes = words * 8;
+    #[inline(always)]
+    pub unsafe fn allocate(frame: *mut u64, words: i64, header: u64) -> *mut u64 {
+        if words > LARGEST_CELL_WORDS {
+            return Sweeper::allocate_large(frame, words, header);
+        }
 
-        // Whose it is: the script whose code is running, counted against its limit and everyone's
-        let owner = if !frame.is_null() && *frame.add(ForgeStack::CALLEE_WORD) != 0 {
+        let size = CLASS_OF_WORDS[words.max(0) as usize] as usize;
+        Sweeper::small(frame, Sweeper::owner_of(frame), words * 8, size, header | ((size + 1) as u64) << CLASS_SHIFT)
+    }
+
+    /// Whose a block is: the script whose code is running, counted against its limit and everyone's.
+    #[inline(always)]
+    unsafe fn owner_of(frame: *mut u64) -> i32 {
+        if !frame.is_null() && *frame.add(ForgeStack::CALLEE_WORD) != 0 {
             (*(*frame.add(ForgeStack::CALLEE_WORD) as *mut ForgeCallee)).owner
         } else {
             0
-        };
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn small(frame: *mut u64, owner: i32, bytes: i64, size: usize, header: u64) -> *mut u64 {
+        let s = STATICS.get();
         if owner == (*s).budget_owner && bytes <= (*s).budget {
             (*s).budget -= bytes;
         } else {
             Sweeper::spend(frame, owner, bytes);
         }
 
-        header |= (owner as u64) << Sweeper::OWNER_SHIFT;
-
-        (*s).allocated += bytes;
         (*s).allocations += 1;
-        let mut block: *mut u64;
-        if words <= LARGEST_CELL_WORDS {
-            let size = CLASS_OF_WORDS[words.max(0) as usize] as usize;
-            header |= ((size + 1) as u64) << CLASS_SHIFT;
-            block = (*s).free[size];
-            if block.is_null() {
-                block = Sweeper::refill(size);
-            }
-
-            if !block.is_null() {
-                (*s).free[size] = *block.add(1) as *mut u64;
-                let cell = CELL_WORDS[size] as usize;
-                for i in 0..cell {
-                    *block.add(i) = 0;
-                }
-            } else {
-                block = Sweeper::carve(size);
-            }
-        } else {
-            let rounded = Sweeper::large_room(bytes);
-            let kept = (*s).large_kept.get_mut(&rounded).and_then(|k| k.pop());
-            if let Some(kept) = kept {
-                block = kept as *mut u64;
-                (*s).large_kept_bytes -= rounded;
-                std::ptr::write_bytes(block as *mut u8, 0, rounded as usize);
-            } else {
-                let layout = std::alloc::Layout::from_size_align(rounded as usize, LARGE_ALIGN).unwrap();
-                block = std::alloc::alloc_zeroed(layout) as *mut u64;
-                if block.is_null() {
-                    std::alloc::handle_alloc_error(layout);
-                }
-            }
-
-            (*s).large.push((block as usize, bytes, rounded));
+        let run = (*s).runs.as_mut_ptr().add(size);
+        let mut block = (*run).next;
+        if block == (*run).end {
+            block = Sweeper::refill(run, size);
         }
 
-        *block = header;
+        (*run).next = block.add((*run).cell);
+        *block = header | (owner as u64) << Sweeper::OWNER_SHIFT;
+        block
+    }
+
+    #[inline(never)]
+    unsafe fn allocate_large(frame: *mut u64, words: i64, header: u64) -> *mut u64 {
+        let s = STATICS.get();
+        let bytes = words * 8;
+        let owner = Sweeper::owner_of(frame);
+        if owner == (*s).budget_owner && bytes <= (*s).budget {
+            (*s).budget -= bytes;
+        } else {
+            Sweeper::spend(frame, owner, bytes);
+        }
+
+        (*s).allocations += 1;
+        let block: *mut u64;
+        let rounded = Sweeper::large_room(bytes);
+        let kept = (*s).large_kept.get_mut(&rounded).and_then(|k| k.pop());
+        if let Some(kept) = kept {
+            block = kept as *mut u64;
+            (*s).large_kept_bytes -= rounded;
+            std::ptr::write_bytes(block as *mut u8, 0, rounded as usize);
+        } else {
+            let layout = std::alloc::Layout::from_size_align(rounded as usize, LARGE_ALIGN).unwrap();
+            block = std::alloc::alloc_zeroed(layout) as *mut u64;
+            if block.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+        }
+
+        (*s).large.push((block as usize, bytes, rounded));
+        *block = header | (owner as u64) << Sweeper::OWNER_SHIFT;
         block
     }
 
@@ -269,8 +305,10 @@ impl Sweeper {
     pub fn rebudget() {
         unsafe {
             let s = STATICS.get();
+            let spent = (*s).budget_given - (*s).budget;
+            (*s).allocated += spent;
             if (*s).budget_owner >= 0 {
-                ForgeLimits::spent((*s).budget_owner, (*s).budget_given - (*s).budget);
+                ForgeLimits::spent((*s).budget_owner, spent);
             }
 
             (*s).budget_owner = -1;
@@ -308,19 +346,17 @@ impl Sweeper {
         let s = STATICS.get();
         (*s).collections += 1;
 
-        // What the last one left unswept, swept first: its marks cleared before these are made
+        // What the last one left unswept, finished first: its marks cleared before these are made
         for size in 0..CELL_WORDS.len() {
-            while (*s).unswept[size] < (*s).pages[size].len() {
-                let page = (*s).unswept[size];
-                (*s).unswept[size] += 1;
-                Sweeper::sweep_page(page, size);
-            }
+            Sweeper::finish_sweep(size);
         }
 
         // Nothing left over from a collection something interrupted
         (*s).mark_stack.clear();
-        ForgeLimits::recount();
         (*s).marked = 0;
+        (*s).kept_bytes = 0;
+        (*s).is_large_sorted = false;
+        ForgeLimits::recount();
 
         // The frames: from the bottom of the stack up to the one allocating, each right after the last
         if !frame.is_null() {
@@ -328,7 +364,7 @@ impl Sweeper {
             while at <= frame {
                 let callee = *at.add(ForgeStack::CALLEE_WORD) as *mut ForgeCallee;
                 for i in 0..(*callee).reference_count as usize {
-                    Sweeper::mark(*at.add(*(*callee).reference_words.add(i) as usize));
+                    Sweeper::mark_held(*at.add(*(*callee).reference_words.add(i) as usize));
                 }
 
                 at = at.add((*callee).frame_words as usize);
@@ -336,7 +372,7 @@ impl Sweeper {
         }
 
         for held in ForgeRoots::all() {
-            Sweeper::mark(held as u64);
+            Sweeper::mark_held(held as u64);
         }
 
         for held in ForgeProperties::roots() {
@@ -344,7 +380,7 @@ impl Sweeper {
         }
 
         for held in ForgeTemporaries::all().clone() {
-            Sweeper::mark(held as u64);
+            Sweeper::mark_held(held as u64);
         }
 
         let roots = (*s).static_roots.clone();
@@ -356,6 +392,7 @@ impl Sweeper {
 
         let mut shapes = if collect_shapes { ShapeSweep::begin() } else { None };
         Sweeper::drain(shapes.as_mut());
+        Sweeper::counted(s);
         if let Some(shapes) = shapes { shapes.finish(); }
 
         // Embedded headers are not swept separately: their owner's allocation is. Clear their marks
@@ -371,14 +408,17 @@ impl Sweeper {
         ForgeForeign::release_unmarked();
         (*s).live = (*s).marked + Sweeper::sweep_large();
         for size in 0..CELL_WORDS.len() {
-            (*s).free[size] = std::ptr::null_mut();
-            (*s).unswept[size] = 0;
+            let run = (*s).runs.as_mut_ptr().add(size);
+            (*run).next = std::ptr::null_mut();
+            (*run).end = std::ptr::null_mut();
+            (*run).page = 0;
+            (*run).at = 0;
         }
 
         (*s).peak_live = (*s).peak_live.max((*s).live);
         (*s).total += (*s).allocated;
         (*s).allocated = 0;
-        (*s).threshold = (8i64 << 20).max((*s).live * 2);
+        (*s).threshold = (16i64 << 20).max((*s).live * 2);
     }
 
     // The slow path of an allocation: the budget's bytes counted, the limits and the threshold looked at
@@ -399,9 +439,99 @@ impl Sweeper {
         let mut room = (*s).forced_threshold.unwrap_or((*s).threshold) - ((*s).allocated + bytes);
         room = room.min(ForgeLimits::heap_limit() - (*s).live - ((*s).allocated + bytes));
         room = room.min(ForgeLimits::room_of(owner));
+        (*s).allocated += bytes;
         (*s).budget_owner = owner;
         (*s).budget = room.max(0);
         (*s).budget_given = (*s).budget;
+    }
+
+    // Marks the block a frame's word points at, or inside. What points at none (a struct kept in a frame, a static, a
+    // string constant) keeps nothing alive
+    unsafe fn mark_held(word: u64) {
+        let word = word & !ForgeCells::NARROW;
+        if word == 0 {
+            return;
+        }
+
+        let s = STATICS.get();
+        let page = word as usize >> PAGE_SHIFT;
+        let room = (*s).page_keys.len();
+        let mut at = Sweeper::slot_of(page, room);
+        while (*s).page_keys[at] != 0 && (*s).page_keys[at] != page {
+            at = (at + 1) & (room - 1);
+        }
+
+        let block = if (*s).page_keys[at] == page {
+            let run = (*s).runs.as_ptr().add((*s).page_sizes[at] as usize);
+            let cell = (word as usize & (PAGE_BYTES - 1)) / 8 / (*run).cell;
+            if cell >= (*run).cells {
+                return;
+            }
+
+            ((page << PAGE_SHIFT) as *mut u64).add(cell * (*run).cell)
+        } else {
+            Sweeper::large_holding(word as usize)
+        };
+
+        if !block.is_null() && *block != 0 {
+            Sweeper::mark(block as u64);
+        }
+    }
+
+    #[inline(always)]
+    fn slot_of(page: usize, room: usize) -> usize {
+        ((page as u64).wrapping_mul(0x9E3779B97F4A7C15) >> 32) as usize & (room - 1)
+    }
+
+    unsafe fn large_holding(word: usize) -> *mut u64 {
+        let s = STATICS.get();
+        if !(*s).is_large_sorted {
+            (*s).is_large_sorted = true;
+            (*s).large_sorted.clear();
+            (*s).large_sorted.extend((*s).large.iter().map(|&(block, bytes, _)| (block, block + bytes as usize)));
+            (*s).large_sorted.sort_unstable();
+        }
+
+        let after = (*s).large_sorted.partition_point(|&(start, _)| start <= word);
+        match after.checked_sub(1).map(|i| (*s).large_sorted[i]) {
+            Some((start, end)) if word < end => start as *mut u64,
+            _ => std::ptr::null_mut(),
+        }
+    }
+
+    // A new page, findable by any address in it
+    unsafe fn make_page(size: usize) -> *mut u64 {
+        fn put(keys: &mut [usize], sizes: &mut [u8], page: usize, size: u8) {
+            let mut at = Sweeper::slot_of(page, keys.len());
+            while keys[at] != 0 {
+                at = (at + 1) & (keys.len() - 1);
+            }
+
+            keys[at] = page;
+            sizes[at] = size;
+        }
+
+        let s = STATICS.get();
+        if (*s).page_count * 2 >= (*s).page_keys.len() {
+            let room = (*s).page_keys.len() * 2;
+            let keys = std::mem::replace(&mut (*s).page_keys, vec![0; room]);
+            let sizes = std::mem::replace(&mut (*s).page_sizes, vec![0; room]);
+            for (&page, &size) in keys.iter().zip(&sizes) {
+                if page != 0 {
+                    put(&mut (*s).page_keys, &mut (*s).page_sizes, page, size);
+                }
+            }
+        }
+
+        let layout = std::alloc::Layout::from_size_align(PAGE_BYTES, PAGE_BYTES).unwrap();
+        let made = std::alloc::alloc_zeroed(layout) as *mut u64;
+        if made.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+
+        put(&mut (*s).page_keys, &mut (*s).page_sizes, made as usize >> PAGE_SHIFT, size as u8);
+        (*s).page_count += 1;
+        made
     }
 
     #[inline(always)]
@@ -421,16 +551,29 @@ impl Sweeper {
         *block = header | Sweeper::MARK_BIT;
         let size = ((header >> CLASS_SHIFT) & 31) as usize;
         if size != 0 {
-            let bytes = CELL_WORDS[size - 1] * 8;
-            (*s).marked += bytes;
-            ForgeLimits::kept((header >> Sweeper::OWNER_SHIFT) as i32, bytes);
+            let owner = (header >> Sweeper::OWNER_SHIFT) as i32;
+            if owner != (*s).kept_owner {
+                Sweeper::counted(s);
+                (*s).kept_owner = owner;
+            }
+
+            (*s).kept_bytes += CELL_WORDS[size - 1] * 8;
         }
 
         (*s).mark_stack.push(block as usize);
     }
 
-    // An element or nested field can be the only root (a ref argument or a host-held value).
-    // It keeps the whole slab alive; scan it normally without counting it as an allocation.
+    // What was marked of one owner's, counted as its own (blocks of one owner come together)
+    unsafe fn counted(s: *mut SweeperStatics) {
+        if (*s).kept_bytes != 0 {
+            (*s).marked += (*s).kept_bytes;
+            ForgeLimits::kept((*s).kept_owner, (*s).kept_bytes);
+            (*s).kept_bytes = 0;
+        }
+    }
+
+    // A struct with a header of its own inside another block: it keeps the whole block alive, and is scanned as any
+    // object is without being counted as an allocation.
     #[inline(never)]
     unsafe fn mark_embedded(block: *mut u64) {
         let s = STATICS.get();
@@ -465,6 +608,27 @@ impl Sweeper {
                 // A delegate: its target is a reference, its callee is code
                 Sweeper::KIND_DELEGATE => Sweeper::mark(*block.add(1)),
 
+                Sweeper::KIND_ARRAY if (header & Sweeper::ARRAY_OF_STRUCTS) != 0 => {
+                    if let Some(sweep) = shapes.as_deref_mut() {
+                        if let Some(element) = ForgeArrays::declared_element(header) { sweep.mark_element(element); }
+                    }
+
+                    let info = ForgeTypes::infos().add(ForgeArrays::struct_of(header) as usize);
+                    let words = std::slice::from_raw_parts((*info).reference_words, (*info).reference_count as usize);
+                    if !words.is_empty() {
+                        // (A struct with a reference in it takes whole words)
+                        let stride = (*info).bytes as usize / 8;
+                        let mut element = block.add(1);
+                        for _ in 0..*block.add(1) {
+                            for &word in words {
+                                Sweeper::mark(*element.add(word as usize));
+                            }
+
+                            element = element.add(stride);
+                        }
+                    }
+                }
+
                 Sweeper::KIND_ARRAY if (header & Sweeper::ARRAY_OF_REFERENCES) != 0 => {
                     if let Some(sweep) = shapes.as_deref_mut() {
                         if let Some(element) = ForgeArrays::declared_element(header) { sweep.mark_element(element); }
@@ -480,47 +644,78 @@ impl Sweeper {
         }
     }
 
-    // An allocation of a size with no free cell: the next page the last collection left unswept is swept,
-    // until one gives a cell; null when none is left (a new cell is carved)
-    unsafe fn refill(size: usize) -> *mut u64 {
+    // The next run of free cells of a size, cleared: from the pages the last collection left unswept, a run at a time,
+    // else a new page, all of it free
+    #[inline(never)]
+    unsafe fn refill(run: *mut Run, size: usize) -> *mut u64 {
         let s = STATICS.get();
-        while (*s).unswept[size] < (*s).pages[size].len() {
-            let page = (*s).unswept[size];
-            (*s).unswept[size] += 1;
-            Sweeper::sweep_page(page, size);
-            if !(*s).free[size].is_null() {
-                return (*s).free[size];
+        let cell = (*run).cell;
+        let dynamic = Sweeper::PROPERTIES_BIT | Sweeper::EMBEDDED_PROPERTIES_BIT;
+        while (*run).page < (&(*s).pages)[size].len() {
+            let start = (&(*s).pages)[size][(*run).page] as *mut u64;
+            let end = start.add((*run).cells * cell);
+            let mut at = start.add((*run).at * cell);
+
+            // The cells reached are kept, unmarked for the next collection
+            while at < end && *at & Sweeper::MARK_BIT != 0 {
+                *at &= !Sweeper::MARK_BIT;
+                at = at.add(cell);
             }
-        }
 
-        std::ptr::null_mut()
-    }
+            let free = at;
+            while at < end && *at & Sweeper::MARK_BIT == 0 {
+                if *at & dynamic != 0 {
+                    ForgeProperties::forget(at);
+                }
 
-    // Frees a page's cells the last marking did not reach and unmarks the ones it did (counted then)
-    unsafe fn sweep_page(page: usize, size: usize) {
-        let s = STATICS.get();
-        let cell = CELL_WORDS[size] as usize;
-        let mut free = (*s).free[size];
-        let start = (*s).pages[size][page].start;
-        let used = (*s).pages[size][page].used;
-        for c in 0..used as usize {
-            let block = start.add(c * cell);
-            let header = *block;
-            if (header & Sweeper::MARK_BIT) != 0 {
-                *block = header & !Sweeper::MARK_BIT;
+                at = at.add(cell);
+            }
+
+            if at == end {
+                (*run).page += 1;
+                (*run).at = 0;
+            } else {
+                (*run).at = at.offset_from(start) as usize / cell;
+            }
+
+            if free == at {
                 continue;
             }
 
-            if (header & (Sweeper::PROPERTIES_BIT | Sweeper::EMBEDDED_PROPERTIES_BIT)) != 0 {
-                ForgeProperties::forget(block);
-            }
-
-            *block = 0;
-            *block.add(1) = free as u64;
-            free = block;
+            std::ptr::write_bytes(free, 0, at.offset_from(free) as usize);
+            (*run).end = at;
+            (*run).next = free;
+            return free;
         }
 
-        (*s).free[size] = free;
+        let made = Sweeper::make_page(size);
+        (&mut (*s).pages)[size].push(made as usize);
+        (*run).page = (&(*s).pages)[size].len();
+        (*run).at = 0;
+        (*run).end = made.add((*run).cells * cell);
+        (*run).next = made;
+        made
+    }
+
+    // The marks the last collection left, cleared on the pages not swept since; what they free is found by the next
+    unsafe fn finish_sweep(size: usize) {
+        let s = STATICS.get();
+        let run = (*s).runs.as_mut_ptr().add(size);
+        while (*run).page < (&(*s).pages)[size].len() {
+            let start = (&(*s).pages)[size][(*run).page] as *mut u64;
+            for c in (*run).at..(*run).cells {
+                let block = start.add(c * (*run).cell);
+                if *block & Sweeper::MARK_BIT != 0 {
+                    *block &= !Sweeper::MARK_BIT;
+                } else if *block & (Sweeper::PROPERTIES_BIT | Sweeper::EMBEDDED_PROPERTIES_BIT) != 0 {
+                    ForgeProperties::forget(block);
+                    *block = 0;
+                }
+            }
+
+            (*run).page += 1;
+            (*run).at = 0;
+        }
     }
 
     // Frees the large blocks not marked and unmarks the rest; answers the bytes those hold
@@ -551,43 +746,10 @@ impl Sweeper {
                 std::alloc::dealloc(block as *mut u8, std::alloc::Layout::from_size_align(size as usize, LARGE_ALIGN).unwrap());
             }
 
-            (*s).large.remove(i);
+            (*s).large.swap_remove(i);
         }
 
         live
-    }
-
-    unsafe fn carve(size: usize) -> *mut u64 {
-        let s = STATICS.get();
-        let cell = CELL_WORDS[size] as usize;
-        let current = (*s).current[size];
-        let full = match current {
-            Some(at) => (*s).pages[size][at].used == (*s).pages[size][at].cells,
-            None => true,
-        };
-        let at = if full {
-            let layout = std::alloc::Layout::from_size_align(PAGE_BYTES, 64).unwrap();
-            let start = std::alloc::alloc_zeroed(layout) as *mut u64;
-            if start.is_null() {
-                std::alloc::handle_alloc_error(layout);
-            }
-
-            let page = Page::new(start, (PAGE_BYTES / 8 / cell) as i32);
-            (*s).pages[size].push(page);
-            let at = (*s).pages[size].len() - 1;
-            (*s).current[size] = Some(at);
-
-            // Carved from only once every page of the size is swept: a new one has nothing to sweep
-            (*s).unswept[size] = (*s).pages[size].len();
-            at
-        } else {
-            current.unwrap()
-        };
-
-        let page = &mut (*s).pages[size][at];
-        let used = page.used;
-        page.used += 1;
-        page.start.add(used as usize * cell)
     }
 
     const fn make_classes() -> [u8; 257] {
@@ -607,14 +769,31 @@ impl Sweeper {
     }
 }
 
-struct Page {
-    start: *mut u64,
-    cells: i32,
-    used: i32,
+/// The cells of a size being handed out, and where the sweep goes on when they run out.
+#[derive(Clone, Copy)]
+struct Run {
+    next: *mut u64,
+    end: *mut u64,
+
+    // The next page to sweep and the cell in it; the count of pages when all are swept
+    page: usize,
+    at: usize,
+
+    // Words in a cell, and cells in a page
+    cell: usize,
+    cells: usize,
 }
 
-impl Page {
-    fn new(start: *mut u64, cells: i32) -> Page {
-        Page { start, cells, used: 0 }
-    }
+impl Run {
+    const ALL: [Run; CELL_WORDS.len()] = {
+        let mut all = [Run { next: std::ptr::null_mut(), end: std::ptr::null_mut(), page: 0, at: 0, cell: 0, cells: 0 }; CELL_WORDS.len()];
+        let mut size = 0;
+        while size < all.len() {
+            all[size].cell = CELL_WORDS[size] as usize;
+            all[size].cells = PAGE_BYTES / 8 / CELL_WORDS[size] as usize;
+            size += 1;
+        }
+
+        all
+    };
 }

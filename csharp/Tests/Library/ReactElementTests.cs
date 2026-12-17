@@ -144,6 +144,17 @@ module Example
             const original = <Price amount={1} label="a" />;
             const changed = cloneElement(original, { amount: 9 });
             Log.add("clone " + Components.render(changed).text("value") + " original " + Components.render(original).text("value"));
+
+            const first = new Tag("row", "").prop("n", 1).prop("label", "x");
+            Log.add("reordered " + Components.shallowEqual(first, new Tag("row", "").prop("label", "x").prop("n", 1)));
+            Log.add("missing " + Components.shallowEqual(first, new Tag("row", "").prop("n", 1).prop("title", "x")));
+            const repeated = new Tag("row", "").prop("n", 1).prop("n", 2);
+            Log.add("first wins " + Components.shallowEqual(repeated, new Tag("row", "").prop("n", 1).prop("n", 1)));
+            Log.add("duplicate differs " + Components.shallowEqual(repeated, new Tag("row", "").prop("n", 1).prop("n", 2)));
+            const handler = () => { Log.add("first"); };
+            const prev = new Tag("row", "").prop("click", handler);
+            Log.add("same callback " + Components.shallowEqual(prev, new Tag("row", "").prop("click", handler)));
+            Log.add("new callback " + Components.shallowEqual(prev, new Tag("row", "").prop("click", () => { Log.add("second"); })));
             return Log.text;
         }
     }
@@ -171,6 +182,12 @@ div('fast12' 'plain12' 'blue1' '12')
 render Price a 9
 render Price a 1
 clone a9 original a1
+reordered true
+missing false
+first wins true
+duplicate differs false
+same callback true
+new callback false
 """;
 
     private const string StyleSource = """

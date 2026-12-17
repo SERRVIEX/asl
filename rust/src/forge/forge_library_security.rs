@@ -61,6 +61,7 @@ impl ForgeLibrary {
         text
     }
 
+    #[inline(never)]
     unsafe fn bytes_utf8(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         if text.is_null() {
@@ -72,6 +73,7 @@ impl ForgeLibrary {
     }
 
     // An int's four bytes as hex, the high byte first or the low byte first
+    #[inline(never)]
     unsafe fn bytes_hex(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = Self::word(f, (*ip).b) as i64 as i32;
         let bytes = if Self::word(f, (*ip).c) != 0 { value.to_be_bytes() } else { value.to_le_bytes() };
@@ -79,6 +81,7 @@ impl ForgeLibrary {
     }
 
     // Right shift with no sign; by 0 is the value itself
+    #[inline(never)]
     unsafe fn bytes_shift(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = Self::word(f, (*ip).b) as i64 as i32;
         let by = Self::word(f, (*ip).c) as i64 as i32;
@@ -87,6 +90,7 @@ impl ForgeLibrary {
     }
 
     // Left rotation
+    #[inline(never)]
     unsafe fn bytes_rotate(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = Self::word(f, (*ip).b) as i64 as i32 as u32;
         let by = Self::word(f, (*ip).c) as i64 as i32;
@@ -118,11 +122,13 @@ impl ForgeLibrary {
         (crc ^ 0xFFFFFFFF) as i32
     }
 
+    #[inline(never)]
     unsafe fn crc32_of_bytes(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let array = Self::r#ref(f, (*ip).b);
         if array.is_null() { Self::no_array(ip, f) } else { Self::answer_long(ip, f, Self::crc32(Self::bytes(array)) as i64) }
     }
 
+    #[inline(never)]
     unsafe fn crc32_of_text(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         if text.is_null() {
@@ -132,6 +138,7 @@ impl ForgeLibrary {
         }
     }
 
+    #[inline(never)]
     unsafe fn crc32_hex_of_text(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         if text.is_null() {
@@ -153,11 +160,13 @@ impl ForgeLibrary {
         Self::answer(ip, f, Self::new_ints(f, &words) as u64)
     }
 
+    #[inline(never)]
     unsafe fn md5_of_bytes(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let array = Self::r#ref(f, (*ip).b);
         if array.is_null() { Self::no_array(ip, f) } else { Self::words(ip, f, &md5_hash_data(Self::bytes(array)), false) }
     }
 
+    #[inline(never)]
     unsafe fn md5_of_text(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         if text.is_null() {
@@ -167,11 +176,13 @@ impl ForgeLibrary {
         }
     }
 
+    #[inline(never)]
     unsafe fn sha1_of_bytes(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let array = Self::r#ref(f, (*ip).b);
         if array.is_null() { Self::no_array(ip, f) } else { Self::words(ip, f, &sha1_hash_data(Self::bytes(array)), true) }
     }
 
+    #[inline(never)]
     unsafe fn sha1_of_text(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         if text.is_null() {
@@ -181,11 +192,13 @@ impl ForgeLibrary {
         }
     }
 
+    #[inline(never)]
     unsafe fn sha256_of_bytes(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let array = Self::r#ref(f, (*ip).b);
         if array.is_null() { Self::no_array(ip, f) } else { Self::words(ip, f, &sha256_hash_data(Self::bytes(array)), true) }
     }
 
+    #[inline(never)]
     unsafe fn sha256_of_text(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         if text.is_null() {

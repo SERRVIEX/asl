@@ -18,8 +18,9 @@ public sealed class ASLOptions
     public bool Listings { get; init; }
 
     /// <summary>Whether the script keeps its bytecode once Forge has lowered it, for tools that print
-    /// or compile it (a dump, Forge AOT). Off by default: a script lowers everything it reaches when it
-    /// is made and lets the bytecode go, which is most of the memory a script would otherwise hold.</summary>
+    /// it (a dump); <see cref="ASL.AOT.ForgeAOT"/> reads the lowering and does not need it. Off by default: a
+    /// script lowers everything it reaches when it is made and lets the bytecode go, which is most of the
+    /// memory a script would otherwise hold.</summary>
     public bool KeepBytecode { get; init; }
 
     /// <summary>The most memory the script may hold, in bytes: 512 MB unless set; 0 for no limit of its

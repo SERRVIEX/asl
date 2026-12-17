@@ -86,6 +86,60 @@ Each script is its own, as if compiled alone: its own statics (two entries do no
 event loop and objects. Only the compiling is shared. A compile error anywhere fails the whole program, naming its
 file.
 
+## Compiling scripts into the app
+
+<!-- keywords: AOT, ForgeAOT, ASLShipped, ASLShippedCode, ASLGenerator, ASLCompile, ahead of time -->
+
+A published app has the scripts it ships compiled into it. The app's project names them and imports ASL's build step:
+
+```xml
+<PropertyGroup>
+  <ASLShipped>$(MSBuildProjectDirectory)/scripts/Main.asl</ASLShipped>
+</PropertyGroup>
+<Import Project="asl/csharp/Build/ASL.AOT.targets" />
+```
+
+`dotnet publish` then writes the scripts' functions as C# and builds that into the app. There is nothing to call: the
+app loads its scripts as usual, and as Forge lowers a function to its instructions it looks up their hash. One that was
+compiled runs compiled, any other runs as bytecode, and they call each other with the same results and the same limits.
+
+- What is loaded at run time, an addon, is bytecode (but for the functions that are the same as compiled ones, the
+  standard library's for example).
+- Other builds run bytecode, so a script can be changed while the app runs. `-p:ASLCompile=true` compiles any build.
+- A script changed after the build still runs: the functions that no longer match are bytecode.
+
+### Each platform
+
+A publish is for one platform and processor, and has the compiled code of that one alone. `ASLShippedCode` is `Compiled`
+(the default) or `Bytecode`, which makes a smaller app; one of these says it for a platform of its own:
+
+| Property | Platform | Processors | Machine code is made |
+|---|---|---|---|
+| `ASLShippedCodeWindows` | Windows | x64, x86, arm64 | by the build (ReadyToRun) |
+| `ASLShippedCodeLinux` | Linux | x64, arm64, arm | by the build (ReadyToRun) |
+| `ASLShippedCodeMacOS` | macOS | arm64 (Apple's), x64 (Intel) | by the build (ReadyToRun) |
+| `ASLShippedCodeIOS` | iOS | arm64 | by the build (NativeAOT) |
+| `ASLShippedCodeAndroid` | Android | arm64, arm, x64, x86 | by Mono's JIT, at a function's first use |
+
+### An app that makes its scripts in its own way
+
+The scripts have to be made in the build as the app makes them: the same files, options and host types. An app with
+those, or with several programs, has a console project of its own do it, and names that project in `ASLGenerator`. Its
+last argument is the file to write:
+
+```csharp
+using System.IO;
+using ASL;
+using ASL.AOT;
+
+using ASLScript script = ASLScript.Forge(File.ReadAllText("game.asl"), new ASLOptions { FileName = "game.asl" });
+File.WriteAllText(args[^1], ForgeAOT.Generate([script], "ASLCompiled"));
+```
+
+`ASLGeneratorArguments` is what it is given before that file, and `ASLInput` items the files that, changed, have it run
+again. The scripts of an `ASLProgram` go to `Generate` together (`program.Start()`), and the app's expressions beside
+them: `ForgeAOT.Generate(scripts, expressions, "ASLCompiled")`.
+
 ## Expressions
 
 <!-- keywords: ASLExpression -->

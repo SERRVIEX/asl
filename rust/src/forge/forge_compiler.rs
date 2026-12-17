@@ -1,35 +1,39 @@
 //! The C# names each handler it emits by the expression that took its address (`CallerArgumentExpression`); here
 //! the [`h!`] macro pairs a handler with its text, and the listing and the passes over it read the same text.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
 use crate::bytecode::bytecode_instruction::{BlockRef, BytecodeInstruction, BytecodeOperand, FunctionRef, OperandKind};
 use crate::bytecode::bytecode_type::{BytecodeType, BytecodeTypeKind};
 use crate::bytecode::op::Op;
+use crate::forge::forge_cells::{ForgeCell, ForgeCells};
 use crate::forge::forge_array_fields::ForgeArrayFields;
 use crate::forge::forge_arrays::ForgeArrays;
 use crate::forge::forge_bitwise::ForgeBitwise;
 use crate::forge::forge_bulk::{BulkByteCopy, BulkIntCopy, BulkLongCopy, BulkSingleCopy, ForgeBulk};
 use crate::forge::forge_carrying::ForgeCarrying;
 use crate::forge::forge_casts::ForgeCasts;
+use crate::forge::forge_compiled::ForgeCompiled;
 use crate::forge::forge_dynamic::ForgeDynamic;
 use crate::forge::forge_dynamic_calls::ForgeDynamicCalls;
 use crate::forge::forge_exceptions::ForgeExceptions;
 use crate::forge::forge_function::ForgeFunction;
+use crate::forge::forge_handlers::ForgeHandlers;
 use crate::forge::forge_handles::ForgeHandles;
 use crate::forge::forge_host_calls::ForgeHostCalls;
 use crate::forge::forge_json_objects::ForgeJSONObjects;
 use crate::forge::forge_instruction::{ForgeHandler, ForgeInstruction};
 use crate::forge::forge_library::ForgeLibrary;
 use crate::forge::forge_module::ForgeModule;
-use crate::forge::forge_registers::ForgeRegisters;
+use crate::forge::forge_registers::{ForgeRegisterWords, ForgeRegisters};
 use crate::forge::forge_pairs::ForgePairs;
 use crate::forge::forge_ops::*;
 use crate::forge::forge_runtime::{bridge, ForgeCallSite, ForgeCallee, ForgeStack};
 use crate::forge::forge_string_ops::ForgeStringOps;
 use crate::forge::forge_strings::ForgeStrings;
+use crate::forge::forge_struct_storage::ForgeStructStorage;
 use crate::forge::forge_structs::ForgeStructs;
 use crate::forge::forge_ticking::ForgeTicking;
 use crate::forge::forge_types::ForgeTypes;
@@ -172,26 +176,43 @@ struct Lowering<'a> {
     // Locals that only ever hold their parameter: read straight from the parameter's word, no copy
     parameter_slots: HashMap<i32, i32>,
 
-    // Struct locals kept in the frame rather than on the heap: by slot, where their block starts, how
-    // many fields, their class, and whether anything takes their address (rather than only reading
-    // and writing their fields)
-    frame_structs: HashMap<i32, (i32, i32, TypeSymbol, bool)>,
+    // Structs kept in the frame rather than on the heap: a local (by its slot) or one just made (by its register,
+    // complemented)
+    frame_structs: HashMap<i32, FrameStruct>,
 
-    // Registers holding a call's struct result
-    struct_results: HashSet<i32>,
+    // Registers that are a kept struct or one inside it (read into the register whole); and those that are an address in
+    // one: of a word, or of a struct (its class), where that is again its pointer
+    parts: HashMap<i32, Part>,
+    part_addresses: HashMap<i32, PartAddress>,
 
-    // The registers a struct's `new` (its zero value) is made in only to be copied into a struct kept in the
-    // frame: nothing is made, the kept one's fields are zeroed. By register, the slot it is copied into
-    zero_news: HashMap<i32, i32>,
+    // Registers that are a word of a kept struct, read or worked out where it is: nothing is copied out of it or into it
+    in_place: HashMap<i32, i32>,
 
-    // Registers a kept struct was read into whole (its address), by register: its slot
-    loaded_structs: HashMap<i32, i32>,
+    // Registers that are a struct in an object's own words: the word that holds the object, how far into it, and the field
+    // of the object that was asked for (what a null object is told by). The fields are read and written from the object;
+    // only one used as a struct (whole) is worked out
+    insides: HashMap<i32, (i32, i32, FieldSymbol)>,
+    whole: HashSet<i32>,
+
+    // Every struct local that may be kept, by slot, with its class
+    local_structs: HashMap<i32, TypeSymbol>,
+
+    // The struct each register holds (or is the address of, for a static declared a type parameter: open_statics)
+    register_structs: HashMap<i32, TypeSymbol>,
+    open_statics: HashSet<i32>,
+
+    // A word for the address of where a struct goes, when one instruction is both; -1 when none is
+    scratch: i32,
+
+    // The instruction being lowered: its block's code, and where it is in it
+    lowering: Rc<[BytecodeInstruction]>,
+    at: usize,
     constant_index: HashMap<u64, i32>,
     constants: Vec<u64>,
     slots_at: i32,
     slot_words: Vec<i32>,
     registers_at: i32,
-    register_words: Vec<i32>,
+    registers: ForgeRegisterWords,
     constants_at: i32,
 
     // How many constants there were when the instruction being lowered began: one its own operands
@@ -235,15 +256,23 @@ impl<'a> Lowering<'a> {
             slot_of_register: HashMap::new(),
             parameter_slots: HashMap::new(),
             frame_structs: HashMap::new(),
-            struct_results: HashSet::new(),
-            zero_news: HashMap::new(),
-            loaded_structs: HashMap::new(),
+            parts: HashMap::new(),
+            part_addresses: HashMap::new(),
+            in_place: HashMap::new(),
+            insides: HashMap::new(),
+            whole: HashSet::new(),
+            local_structs: HashMap::new(),
+            register_structs: HashMap::new(),
+            open_statics: HashSet::new(),
+            scratch: -1,
+            lowering: Rc::from([]),
+            at: 0,
             constant_index: HashMap::new(),
             constants: Vec::new(),
             slots_at: 0,
             slot_words: Vec::new(),
             registers_at: 0,
-            register_words: Vec::new(),
+            registers: ForgeRegisterWords::default(),
             constants_at: 0,
             constants_before: 0,
             failure: None,
@@ -305,24 +334,34 @@ impl<'a> Lowering<'a> {
         self.slots_at = ForgeStack::FIRST_PARAMETER + self.parameter_types.len() as i32;
         let (slots, has_concat) = self.allocate_slots(slots);
         let joins = if has_concat { self.prepare_string_joins(registers) } else { HashMap::new() };
+        self.count_reads();
         let blocks = self.find_frame_structs(self.slots_at + slots);
         self.registers_at = self.slots_at + slots + blocks;
-        self.count_reads();
-        let mut register_words = 0;
-        self.register_words = ForgeRegisters::allocate_for(registers, &self.codes, &self.register_types, &mut register_words);
-        self.constants_at = self.registers_at + register_words;
+        self.registers = ForgeRegisters::allocate_for(registers, &self.codes, &self.register_types);
+        self.constants_at = self.registers_at + self.registers.count;
+        if self.codes.iter().any(|code| code.iter().any(Self::stores_struct)) {
+            self.scratch = self.constants_at;
+            self.constants_at += 1;
+        }
+
         self.find_parameter_slots();
+        if !self.frame_structs.is_empty() {
+            self.find_in_place();
+        }
+
         for b in 0..self.blocks.len() {
             let block = self.blocks[b].clone();
             self.block_start.insert(block.clone(), self.code.len() as i32);
             self.current = Some(block.clone());
             self.next = self.blocks.get(b + 1).cloned();
             let code = self.codes[b].clone();
+            self.lowering = code.clone();
             let mut entry_allocas = b == 0;
             let mut i = 0;
             while i < code.len() {
                 let ip = &code[i];
                 self.constants_before = self.constants.len() as i32;
+                self.at = i;
                 if ip.op != Op::Alloca {
                     let used = self.fuse(&code, i);
                     if used > 0 {
@@ -346,16 +385,9 @@ impl<'a> Lowering<'a> {
                                 return false;
                             };
 
-                            let struct_layout = RuntimeLayout::of(&struct_type);
-                            if let Some(held) = self.frame_structs.get(&struct_slot).cloned() {
-                                // Kept in the frame: no allocation, its fields frame words
-                                let handler = if held.3 { h!(ForgeStructs::frame_struct) } else { h!(ForgeStructs::frame_struct_local) };
-                                let d = self.module.type_id(&struct_type);
-                                self.emit(handler, self.frame_slot(struct_slot), held.1, held.0, None, None, d);
-                            } else {
-                                let handler = if struct_layout.has_struct_fields() { h!(ForgeStructs::new_deep) } else { h!(ForgeOps::new_object) };
-                                let d = self.module.type_id(&struct_type);
-                                self.emit(handler, self.frame_slot(struct_slot), 0, 1 + struct_layout.shapes().len() as i32, None, None, d);
+                            let to = self.frame_slot(struct_slot);
+                            if !self.keep_struct(struct_slot, to, &code, i) {
+                                self.new_struct(&struct_type, to);
                             }
                         }
                     }
@@ -430,7 +462,10 @@ impl<'a> Lowering<'a> {
             self.fuse_ticks();
         }
 
-        let native = self.module.allocate((self.code.len().max(1) * std::mem::size_of::<ForgeInstruction>()) as i32) as *mut ForgeInstruction;
+        // A function that may run compiled keeps its handlers behind its instructions (ForgeCompiled::attach)
+        let room = ForgeCompiled::any();
+        let each = std::mem::size_of::<ForgeInstruction>() + if room { std::mem::size_of::<ForgeHandler>() } else { 0 };
+        let native = self.module.allocate((self.code.len().max(1) * each) as i32) as *mut ForgeInstruction;
         for i in 0..self.code.len() {
             let mut instruction = self.code[i].instruction;
             unsafe {
@@ -449,15 +484,6 @@ impl<'a> Lowering<'a> {
                 if !self.code[i].site.is_null() {
                     (*self.code[i].site).caller_frame_words = frame_words;
                     instruction.table = self.code[i].site as *mut i64;
-                }
-
-                // Straight on to what follows, where the two are a pair
-                if let Some(second) = self.code.get(i + 1).map(|p| p.instruction.handler) {
-                    let third = self.code.get(i + 2).map(|p| p.instruction.handler);
-                    let more = third.and_then(|third| ForgePairs::item_of(instruction.handler, second, third));
-                    if let Some(pair) = more.or_else(|| ForgePairs::of(instruction.handler, second)) {
-                        instruction.handler = pair;
-                    }
                 }
 
                 *native.add(i) = instruction;
@@ -498,13 +524,14 @@ impl<'a> Lowering<'a> {
         }
 
         // The words that hold references: the parameters, locals and registers typed as one
-        // Word 1 (an exception thrown out) and the caught exception's word are references in every frame
+        // Word 1 (an exception thrown out) and the caught exception's word are references in every frame. An address is
+        // one too: it may be all that holds the object it is in (Sweeper::mark_held)
         let mut references: BTreeSet<i32> = BTreeSet::new();
         references.insert(1);
         references.insert(ForgeStack::EXCEPTION_WORD as i32);
         for i in 0..self.parameter_types.len() {
-            if matches!(self.parameter_types[i].kind, BytecodeTypeKind::Ptr | BytecodeTypeKind::Struct)
-                && !self.address_parameters.contains(&(i as i32))
+            if self.address_parameters.contains(&(i as i32))
+                || matches!(self.parameter_types[i].kind, BytecodeTypeKind::Ptr | BytecodeTypeKind::Struct)
             {
                 references.insert(ForgeStack::FIRST_PARAMETER + i as i32);
             }
@@ -521,21 +548,23 @@ impl<'a> Lowering<'a> {
                             }
                         }
                     }
-                } else if ip.has_result() && Self::result_type(ip).kind == BytecodeTypeKind::Ptr {
+                } else if ip.has_result()
+                    && (Self::result_type(ip).kind == BytecodeTypeKind::Ptr || matches!(ip.op, Op::FieldAddr | Op::StaticAddr | Op::ArrayAddr))
+                {
                     references.insert(if ip.result_is_slot { self.frame_slot(ip.result) } else { self.register_word(ip.result) });
                 }
             }
         }
 
-        // A struct kept in the frame: its reference fields are this frame's reference words, and so are the structs
-        // inside it (each its own object on the heap, as an object's are followed)
+        if self.scratch >= 0 {
+            references.insert(self.scratch);
+        }
+
+        // A struct kept in the frame: its references, and those of the structs inside it, are this frame's reference words
         for kept in self.frame_structs.values() {
-            let layout = RuntimeLayout::of(&kept.2);
-            for k in 0..layout.references().len() {
-                if layout.references()[k] || layout.struct_fields()[k].is_some() {
-                    references.insert(kept.0 + 1 + k as i32);
-                }
-            }
+            let storage = ForgeStructStorage::of(&kept.r#type);
+            let inside = if kept.addressed { &storage.references } else { &storage.frame_references };
+            references.extend(inside.iter().map(|&offset| kept.base + offset));
         }
 
         let reference_words = self.module.allocate((references.len().max(1) * 4) as i32) as *mut i32;
@@ -560,6 +589,7 @@ impl<'a> Lowering<'a> {
                 BytecodeTypeKind::F32 | BytecodeTypeKind::F64 => ForgeCallee::RETURNS_REAL,
                 _ => ForgeCallee::RETURNS_NUMBER,
             };
+            (*callee).returns_struct = Self::plain_of(&self.return_type).map_or(0, |given| self.module.type_id(&given));
             (*callee).reference_words = reference_words;
             (*callee).reference_count = references.len() as i32;
             (*callee).cleared_references_from = cleared_from;
@@ -567,10 +597,15 @@ impl<'a> Lowering<'a> {
             (*callee).constants = constants;
             (*callee).constant_count = self.constants.len() as i32;
             (*callee).constants_at = self.constants_at;
+            (*callee).floats_at = self.registers_at + self.registers.floats_at;
+            (*callee).floats = self.registers.floats;
             (*callee).frame_words = frame_words;
             (*callee).parameters = self.parameter_types.len() as i32;
             (*callee).locals_at = self.slots_at;
             (*callee).locals = slots;
+            if !ForgeCompiled::attach(self.module, callee, self.code.len(), room) {
+                self.pair(native);
+            }
         }
 
         if self.module.keep_listings() {
@@ -586,6 +621,19 @@ impl<'a> Lowering<'a> {
         *count = self.code.len() as i32;
         *listing = text;
         true
+    }
+
+    // Each instruction goes straight on to what follows it, where the two (or three) are a pair
+    unsafe fn pair(&self, native: *mut ForgeInstruction) {
+        for (i, plain) in self.code.iter().enumerate() {
+            let Some(second) = self.code.get(i + 1).map(|p| p.instruction.handler) else { break };
+            let first = plain.instruction.handler;
+            let third = self.code.get(i + 2).map(|p| p.instruction.handler);
+            let more = third.and_then(|third| ForgePairs::item_of(first, second, third));
+            if let Some(pair) = more.or_else(|| ForgePairs::of(first, second)) {
+                (*native.add(i)).handler = pair;
+            }
+        }
     }
 
     // A tick and its branch are emitted together. Compact within each block before
@@ -741,7 +789,7 @@ impl<'a> Lowering<'a> {
             return false;
         }
 
-        *bits = operand.constant();
+        *bits = if real { Self::real_bits(f64::from_bits(operand.constant() as u64)) as i64 } else { operand.constant() };
         *handler = carrying;
         if self.constants.len() as i32 > self.constants_before && a1 == self.constants_at + self.constants.len() as i32 - 1 {
             let last = self.constants.pop().expect("a constant");
@@ -757,13 +805,23 @@ impl<'a> Lowering<'a> {
         self.emit_named(handler, format!("{} carried", name), a, b, 0, taken, not_taken, if real { 0 } else { bits as i32 });
         if real {
             let last = self.code.len() - 1;
-            self.code[last].instruction.table = bits as *mut i64;
+            self.code[last].instruction.set_real(bits as u64);
         }
     }
 
     // An arithmetic or compare instruction's name in a listing: the bytecode's
     fn name_of(ip: &BytecodeInstruction) -> String {
         format!("{:?}", ip.op)
+    }
+
+    // A real's bits, not-a-number always written one way: processors make it with either sign, and a function compiled
+    // ahead of time on one (ForgeCompiled) is found on another by its constants
+    fn real_bits(real: f64) -> u64 {
+        if real.is_nan() {
+            0x7FF8_0000_0000_0000
+        } else {
+            real.to_bits()
+        }
     }
 
     fn constant(&mut self, bits: u64) -> i32 {
@@ -785,7 +843,8 @@ impl<'a> Lowering<'a> {
             OperandKind::Register => self.register_word(operand.index()),
             OperandKind::Parameter => ForgeStack::FIRST_PARAMETER + operand.index(),
             OperandKind::Slot => self.slot_word(operand.index()),
-            OperandKind::Immediate | OperandKind::ImmediateReal => self.constant(operand.constant() as u64),
+            OperandKind::Immediate => self.constant(operand.constant() as u64),
+            OperandKind::ImmediateReal => self.constant(Self::real_bits(f64::from_bits(operand.constant() as u64))),
             _ => -1,
         }
     }
@@ -823,7 +882,10 @@ impl<'a> Lowering<'a> {
     }
 
     fn register_word(&self, register: i32) -> i32 {
-        self.registers_at + self.register_words[register as usize]
+        match self.in_place.get(&register) {
+            Some(&word) => word,
+            None => self.registers_at + self.registers.words[register as usize],
+        }
     }
 
     // Destination when the width does not matter (the C#'s `out _, out _`)
@@ -871,7 +933,13 @@ impl<'a> Lowering<'a> {
             if operand.kind() == OperandKind::Register {
                 if let Some(&addressed) = self.slot_of_register.get(&operand.index()) {
                     if !(ip.op == Op::Load && k == 0) && !(ip.op == Op::Store && k == 1) && !(ip.op == Op::StructStore && k == 0) {
-                        self.emit(h!(ForgeStructs::address_of_slot), self.register_word(operand.index()), 0, self.frame_slot(addressed), None, None, 0);
+                        // (A plain struct's address is where it is: what the local holds)
+                        let (to, from) = (self.register_word(operand.index()), self.frame_slot(addressed));
+                        if self.slot_types.get(&addressed).is_some_and(|held| Self::plain_of(held).is_some()) {
+                            self.emit(h!(ForgeOps::copy::<Whole>), to, from, 0, None, None, 0);
+                        } else {
+                            self.emit(h!(ForgeStructs::address_of_slot), to, 0, from, None, None, 0);
+                        }
                     }
                 }
             }
@@ -886,7 +954,7 @@ impl<'a> Lowering<'a> {
                 self.unary(ip, from, false, false)
             }
             Op::ConstFloat => {
-                let from = self.constant(ip.float_constant.to_bits());
+                let from = self.constant(Self::real_bits(ip.float_constant));
                 self.unary(ip, from, true, false)
             }
             Op::Store => {
@@ -894,8 +962,17 @@ impl<'a> Lowering<'a> {
                     return self.fail("a store with nothing to store");
                 }
 
+                if let Some(field) = self.kept_word(&args[1]) {
+                    self.emit(Self::narrowed_copy(&ip.r#type), field, a0, 0, None, None, 0);
+                    return true;
+                }
+
                 let slot = if args[1].kind() == OperandKind::Register { self.slot_of_register.get(&args[1].index()).copied() } else { None };
                 let Some(slot) = slot else {
+                    if ip.r#type.kind == BytecodeTypeKind::Struct {
+                        return self.store_struct(&args[1], &args[0], ip.r#type.aggregate.as_ref());
+                    }
+
                     let address = self.word(&args[1]);
                     return self.store_through(ip, a0, address);
                 };
@@ -931,6 +1008,16 @@ impl<'a> Lowering<'a> {
                     return self.fail("a load of nothing");
                 }
 
+                // A kept struct, or one inside it: the register is it from here on
+                if self.kept_part(ip).is_some() {
+                    return true;
+                }
+
+                // A field of a kept struct, through its address
+                if let Some(field) = self.kept_word(&args[0]) {
+                    return self.copy_word(ip, field);
+                }
+
                 let slot = if args[0].kind() == OperandKind::Register { self.slot_of_register.get(&args[0].index()).copied() } else { None };
                 let Some(slot) = slot else {
                     let address = self.word(&args[0]);
@@ -961,7 +1048,8 @@ impl<'a> Lowering<'a> {
                     return false;
                 }
 
-                self.emit(h!(ForgeDynamic::set), 0, a0, a1, None, None, 0);
+                let set = if ip.int_constant != 0 { h!(ForgeDynamic::set_back) } else { h!(ForgeDynamic::set) };
+                self.emit(set, 0, a0, a1, None, None, 0);
                 self.name_dynamic(ip);
                 true
             }
@@ -999,7 +1087,8 @@ impl<'a> Lowering<'a> {
                     return false;
                 }
 
-                self.emit(h!(ForgeDynamic::set_item), 0, a0, a1, None, None, a2);
+                let set = if ip.int_constant != 0 { h!(ForgeDynamic::set_item_back) } else { h!(ForgeDynamic::set_item) };
+                self.emit(set, 0, a0, a1, None, None, a2);
                 true
             }
             Op::TypeHandle => {
@@ -1068,6 +1157,11 @@ impl<'a> Lowering<'a> {
                     return false;
                 }
 
+                if let Some(held) = Self::plain_of(&ip.r#type) {
+                    self.emit(h!(ForgeStructs::element_struct), to, a0, a1, None, None, Self::bytes_of(&held));
+                    return true;
+                }
+
                 let load: Option<Named> = match ip.r#type.kind {
                     BytecodeTypeKind::I1 | BytecodeTypeKind::I8 => Some(h!(ForgeOps::load_element::<ByteElement, Whole>)),
                     BytecodeTypeKind::I32 => Some(if width == 1 {
@@ -1104,12 +1198,19 @@ impl<'a> Lowering<'a> {
                     return false;
                 }
 
+                if ip.r#type.kind == BytecodeTypeKind::Struct {
+                    match Self::plain_of(&ip.r#type) {
+                        Some(held) => self.emit(h!(ForgeStructs::element_struct), self.scratch, a0, a1, None, None, Self::bytes_of(&held)),
+                        None => self.emit(h!(ForgeStructs::address_of_element), self.scratch, a0, a1, None, None, 0),
+                    }
+
+                    return self.put_struct(self.scratch, &args[2], ip.r#type.aggregate.as_ref(), false);
+                }
+
                 let store: Option<Named> = match ip.r#type.kind {
                     BytecodeTypeKind::I1 | BytecodeTypeKind::I8 => Some(h!(ForgeOps::store_element::<ByteElement>)),
                     BytecodeTypeKind::I32 => Some(h!(ForgeOps::store_element::<IntElement>)),
-                    BytecodeTypeKind::I64 | BytecodeTypeKind::F64 | BytecodeTypeKind::Ptr | BytecodeTypeKind::Struct => {
-                        Some(h!(ForgeOps::store_element::<LongElement>))
-                    }
+                    BytecodeTypeKind::I64 | BytecodeTypeKind::F64 | BytecodeTypeKind::Ptr => Some(h!(ForgeOps::store_element::<LongElement>)),
                     BytecodeTypeKind::F32 => Some(h!(ForgeOps::store_element::<SingleElement>)),
                     _ => None,
                 };
@@ -1355,22 +1456,20 @@ impl<'a> Lowering<'a> {
                     return self.fail("a new that is not of a class or a struct");
                 };
 
-                // A zero struct only copied into a kept one: made there, by the copy
-                if ip.has_result() && self.zero_news.contains_key(&ip.result) {
-                    return true;
+                if ip.has_result() && !ip.result_is_slot {
+                    let code = self.lowering.clone();
+                    if self.keep_struct(!ip.result, self.register_word(ip.result), &code, self.at) {
+                        return true;
+                    }
                 }
 
-                let layout = RuntimeLayout::of(&r#type);
                 let (mut width, mut is_float) = (0, false);
                 let to = self.destination(ip, &mut width, &mut is_float);
                 if is_float {
                     return false;
                 }
 
-                // A class with struct fields makes their objects with it
-                let handler = if layout.has_struct_fields() { h!(ForgeStructs::new_deep) } else { h!(ForgeOps::new_object) };
-                let d = self.module.type_id(&r#type);
-                self.emit(handler, to, 0, 1 + layout.shapes().len() as i32, None, None, d);
+                self.new_struct(&r#type, to);
                 true
             }
             Op::StructStore => {
@@ -1378,64 +1477,20 @@ impl<'a> Lowering<'a> {
                     return self.fail("a struct copy of nothing");
                 }
 
-                let target = &args[0];
+                let Some(r#type) = bridge::type_symbol(ip.symbol.as_ref()).filter(|t| t.aggregate_kind() == AggregateKind::Struct) else {
+                    return self.fail("a struct copy of no struct");
+                };
 
-                // Into a struct kept in the frame, field by field: from another one kept in the
-                // frame, or from a by-value parameter (always a struct, never null)
-                if let Some(into) = self.frame_struct_of(target) {
-                    if let Some(source) = self.frame_struct_of(&args[1]) {
-                        for k in 1..=into.1 {
-                            self.emit(h!(ForgeOps::copy::<Whole>), into.0 + k, source.0 + k, 0, None, None, 0);
-                        }
-
-                        return true;
-                    }
-
-                    if args[1].kind() == OperandKind::Register && self.zero_news.contains_key(&args[1].index()) {
-                        let zero = self.constant(0);
-                        for k in 1..=into.1 {
-                            self.emit(h!(ForgeOps::copy::<Whole>), into.0 + k, zero, 0, None, None, 0);
-                        }
-
-                        return true;
-                    }
-
-                    if self.is_struct_parameter(&args[1]) || self.is_struct_result(&args[1]) {
-                        let fields = Self::fields_of(&into.2);
-                        for k in 1..=into.1 {
-                            self.emit(h!(ForgeOps::load_field::<Whole>), into.0 + k, a1, k, None, None, 0);
-                            let name = fields.get((k - 1) as usize).and_then(|f| f.as_ref()).map(|f| f.name().to_string()).unwrap_or_else(|| "field".to_string());
-                            let last = self.code.len() - 1;
-                            self.code[last].instruction.table = ForgeExceptions::name(&name) as isize as *mut i64;
-                        }
-
-                        return true;
-                    }
-                }
-
-                if target.kind() == OperandKind::Register {
-                    if let Some(&local) = self.slot_of_register.get(&target.index()) {
-                        self.emit(h!(ForgeStructs::store_at), 0, 0, self.frame_slot(local), None, None, a1);
-                        return true;
-                    }
-                }
-
-                if a0 < 0 {
-                    return self.fail("a struct copy into nothing");
-                }
-
-                if self.is_address(target) {
-                    self.emit(h!(ForgeStructs::store_at), 0, a0, -1, None, None, a1);
-                } else {
-                    self.emit(h!(ForgeStructs::store_into), 0, a0, 0, None, None, a1);
-                }
-
-                true
+                self.store_struct(&args[0], &args[1], Some(&r#type))
             }
             Op::FieldAddr => {
                 let Some(word) = Self::field_word(ip).filter(|_| a0 >= 0) else {
                     return self.fail("a field the core cannot find");
                 };
+
+                if ip.has_result() && !ip.result_is_slot && self.kept_address(ip.result).is_some() {
+                    return true;
+                }
 
                 let (mut width, mut is_float) = (0, false);
                 let to = self.destination(ip, &mut width, &mut is_float);
@@ -1443,8 +1498,39 @@ impl<'a> Lowering<'a> {
                     return false;
                 }
 
-                let field = bridge::field_symbol(ip.symbol.as_ref()).expect("a field");
-                self.emit(h!(ForgeStructs::address_of_field), to, a0, word, None, None, ForgeExceptions::name(field.name()));
+                let asked = bridge::field_symbol(ip.symbol.as_ref()).expect("a field");
+                if let Some(offset) = Self::inside_of(ip) {
+                    self.emit(h!(ForgeStructs::embedded), to, a0, offset, None, None, 0);
+                    self.name_field(&asked);
+                    return true;
+                }
+
+                // A field declared a type parameter may hold a plain struct, whose address is its pointer, the word itself:
+                // known here when a struct is put there next, else looked up when it runs
+                let name = ForgeExceptions::name(asked.name());
+                if asked.r#type().as_type_parameter().is_some() {
+                    match self.stored_next(ip) {
+                        Some(stored) if RuntimeLayout::is_plain(&stored) => {
+                            self.emit(h!(ForgeOps::load_field::<Whole>), to, a0, word, None, None, 0);
+                            self.name_field(&asked);
+                            return true;
+                        }
+                        Some(_) => {}
+                        None => {
+                            self.emit(h!(ForgeStructs::address_of_open_field), to, a0, word, None, None, name);
+                            return true;
+                        }
+                    }
+                }
+
+                let place = Self::place_of(ip);
+                let at = ForgeCells::offset_of(place);
+                if ForgeCells::cell_of(place) == ForgeCell::Word {
+                    self.emit(h!(ForgeStructs::address_of_field), to, a0, at / 8, None, None, name);
+                } else {
+                    self.emit(h!(ForgeStructs::address_of_cell), to, a0, at, None, None, name);
+                }
+
                 true
             }
             Op::ArrayAddr => {
@@ -1457,23 +1543,24 @@ impl<'a> Lowering<'a> {
                 }
 
                 let to = self.destination_of(ip);
+                if let Some(stored) = self.stored_next(ip).filter(RuntimeLayout::is_plain) {
+                    self.emit(h!(ForgeStructs::element_struct), to, a0, a1, None, None, Self::bytes_of(&stored));
+                    return true;
+                }
+
                 self.emit(h!(ForgeStructs::address_of_element), to, a0, a1, None, None, 0);
                 true
             }
             Op::StaticAddr => {
                 let mut shape = FieldShape::full();
-                let word = match bridge::field_symbol(ip.symbol.as_ref()) {
-                    Some(field) => self.module.static_word(&field, &mut shape),
-                    None => std::ptr::null_mut(),
-                };
+                let field = bridge::field_symbol(ip.symbol.as_ref());
+                let word = field.as_ref().map_or(std::ptr::null_mut(), |field| self.module.static_word(field, &mut shape));
                 if word.is_null() {
                     return self.fail("a static the core cannot find");
                 }
 
                 let to = self.destination_of(ip);
-                self.emit(h!(ForgeStructs::address_of_static), to, 0, 0, None, None, 0);
-                let last = self.code.len() - 1;
-                self.code[last].instruction.table = word as *mut i64;
+                self.address_of_static(to, &field.expect("a static"), word);
                 true
             }
             Op::IsInst | Op::AsInst | Op::Cast => {
@@ -1540,7 +1627,8 @@ impl<'a> Lowering<'a> {
                 // A struct: a copy of its own on the heap, an object of its class
                 let symbol = bridge::type_symbol(ip.symbol.as_ref());
                 if symbol.as_ref().is_some_and(|t| t.aggregate_kind() == AggregateKind::Struct) {
-                    self.emit(h!(ForgeStructs::r#box), to, a0, 0, None, None, 0);
+                    let class = symbol.filter(RuntimeLayout::is_plain).map_or(0, |held| self.module.type_id(&held));
+                    self.emit(h!(ForgeStructs::r#box), to, a0, class, None, None, 0);
                     return true;
                 }
 
@@ -1594,16 +1682,20 @@ impl<'a> Lowering<'a> {
             }
             Op::StaticLoad => {
                 let mut shape = FieldShape::full();
-                let word = match bridge::field_symbol(ip.symbol.as_ref()) {
-                    Some(field) => self.module.static_word(&field, &mut shape),
-                    None => std::ptr::null_mut(),
-                };
+                let field = bridge::field_symbol(ip.symbol.as_ref());
+                let word = field.as_ref().map_or(std::ptr::null_mut(), |field| self.module.static_word(field, &mut shape));
                 if word.is_null() {
                     return self.fail("a static the core cannot find");
                 }
 
                 let (mut width, mut is_float) = (0, false);
                 let to = self.destination(ip, &mut width, &mut is_float);
+                let field = field.expect("a static");
+                if RuntimeLayout::plain_struct(Some(&field.r#type())).is_some() {
+                    self.address_of_static(to, &field, word);
+                    return true;
+                }
+
                 if shape.is_float || ip.r#type.is_float() {
                     if ip.result_is_slot && !is_float {
                         return false;
@@ -1634,15 +1726,19 @@ impl<'a> Lowering<'a> {
             }
             Op::StaticStore => {
                 let mut shape = FieldShape::full();
-                let word = match bridge::field_symbol(ip.symbol.as_ref()) {
-                    Some(field) => self.module.static_word(&field, &mut shape),
-                    None => std::ptr::null_mut(),
-                };
+                let field = bridge::field_symbol(ip.symbol.as_ref());
+                let word = field.as_ref().map_or(std::ptr::null_mut(), |field| self.module.static_word(field, &mut shape));
                 if word.is_null() || a0 < 0 {
                     return self.fail("a static the core cannot find");
                 }
 
-                // Narrowed to the field's width, as StaticBlock.PutAt narrows
+                if ip.r#type.kind == BytecodeTypeKind::Struct {
+                    let field = field.expect("a static");
+                    self.address_of_static(self.scratch, &field, word);
+                    return self.put_struct(self.scratch, &args[0], ip.r#type.aggregate.as_ref(), Self::is_open(&field));
+                }
+
+                // Narrowed to the field's width
                 let handler = match (shape.width, shape.is_float) {
                     (4, true) => h!(ForgeOps::store_static_real::<Single32>),
                     (4, false) => h!(ForgeOps::store_static::<Int32Wide>),
@@ -1662,51 +1758,51 @@ impl<'a> Lowering<'a> {
                 let (mut width, mut is_float) = (0, false);
                 let to = self.destination(ip, &mut width, &mut is_float);
 
-                // A field of a struct kept in the frame is a frame word
-                if let Some(kept) = self.frame_struct_of(&args[0]) {
-                    if ip.r#type.is_float() {
-                        if ip.result_is_slot && !is_float {
-                            return false;
-                        }
-
-                        let handler = if width == 4 && is_float { h!(ForgeOps::copy_real::<Single32>) } else { h!(ForgeOps::copy_real::<Double64>) };
-                        self.emit(handler, to, kept.0 + word, 0, None, None, 0);
-                        return true;
-                    }
-
-                    if is_float {
-                        return false;
-                    }
-
-                    self.emit(Self::fit_copy(width), to, kept.0 + word, 0, None, None, 0);
+                // Read where it is
+                let kept = self.frame_struct_of(&args[0]);
+                if ip.has_result() && !ip.result_is_slot && self.in_place.contains_key(&ip.result) && kept.is_some() {
                     return true;
                 }
 
-                if ip.r#type.is_float() {
-                    if ip.result_is_slot && !is_float {
-                        return false;
-                    }
-
-                    let handler = if width == 4 && is_float {
-                        h!(ForgeOps::load_field_real::<Single32>)
-                    } else {
-                        h!(ForgeOps::load_field_real::<Double64>)
-                    };
-                    self.emit(handler, to, a0, word, None, None, 0);
-                } else {
-                    if is_float {
-                        return false;
-                    }
-
-                    let handler = match width {
-                        4 => h!(ForgeOps::load_field::<Int32Wide>),
-                        1 => h!(ForgeOps::load_field::<ByteWide>),
-                        _ => h!(ForgeOps::load_field::<Whole>),
-                    };
-                    self.emit(handler, to, a0, word, None, None, 0);
+                // A struct inside a kept one: the register is it from here on
+                if self.kept_part(ip).is_some() {
+                    return true;
                 }
 
-                self.name_field(ip);
+                // A struct in an object's own words is at a known place in it. The object may be null, and that is found where
+                // this is: here, or by the first read through it when that comes right after
+                let (holder, from, asked) = self.holder(&args[0], a0);
+                let asked = asked.unwrap_or_else(|| bridge::field_symbol(ip.symbol.as_ref()).expect("a field"));
+                if let Some(offset) = Self::inside_of(ip) {
+                    let is_whole = self.whole.contains(&ip.result);
+                    if !ip.result_is_slot
+                        && matches!(args[0].kind(), OperandKind::Register | OperandKind::Parameter)
+                        && !(args[0].kind() == OperandKind::Register && self.in_place.contains_key(&args[0].index()))
+                        && (is_whole
+                            || bridge::container_type(asked.container()).is_some_and(|owner| owner.aggregate_kind() == AggregateKind::Struct)
+                            || self.is_read_next(ip))
+                    {
+                        self.insides.insert(ip.result, (holder, from + offset, asked.clone()));
+                        if !is_whole {
+                            return true;
+                        }
+                    }
+
+                    self.emit(h!(ForgeStructs::embedded), to, holder, from + offset, None, None, 0);
+                    self.name_field(&asked);
+                    return true;
+                }
+
+                // A field of a struct kept in the frame is a frame word
+                if let Some((base, _)) = kept {
+                    return self.copy_word(ip, base + word);
+                }
+
+                if !self.load_field(ip, to, holder, from, Self::place_of(ip), width, is_float) {
+                    return false;
+                }
+
+                self.name_field(&asked);
                 true
             }
             Op::FieldStore => {
@@ -1714,34 +1810,44 @@ impl<'a> Lowering<'a> {
                     return self.fail("a field the core cannot find");
                 };
 
-                // Narrowed to the field's type, as the interpreter's instance writes are
-                let store: Option<Named> = match ip.r#type.kind {
-                    BytecodeTypeKind::I32 => Some(h!(ForgeOps::store_field::<Int32Wide>)),
-                    BytecodeTypeKind::I1 | BytecodeTypeKind::I8 => Some(h!(ForgeOps::store_field::<ByteWide>)),
-                    BytecodeTypeKind::F32 => Some(h!(ForgeOps::store_field_real::<Single32>)),
-                    BytecodeTypeKind::I64 | BytecodeTypeKind::F64 | BytecodeTypeKind::Ptr | BytecodeTypeKind::Struct => {
-                        Some(h!(ForgeOps::store_field::<Whole>))
+                let (holder, from, asked) = self.holder(&args[0], a0);
+                let asked = asked.unwrap_or_else(|| bridge::field_symbol(ip.symbol.as_ref()).expect("a field"));
+                if ip.r#type.kind == BytecodeTypeKind::Struct {
+                    if let Some((base, _)) = self.frame_struct_of(&args[0]) {
+                        return self.keep(base + word - 1, &args[1], ip.r#type.aggregate.as_ref().expect("a struct's class"));
                     }
-                    _ => None,
-                };
-                let Some(store) = store else {
+
+                    if Self::plain_of(&ip.r#type).is_none() {
+                        let name = bridge::field_symbol(ip.symbol.as_ref()).map_or(0, |field| ForgeExceptions::name(field.name()));
+                        self.emit(h!(ForgeStructs::address_of_field), self.scratch, holder, from / 8 + word, None, None, name);
+                    } else {
+                        match Self::inside_of(ip) {
+                            Some(offset) => self.emit(h!(ForgeStructs::embedded), self.scratch, holder, from + offset, None, None, 0),
+                            None => self.emit(h!(ForgeOps::load_field::<Whole>), self.scratch, holder, from / 8 + word, None, None, 0),
+                        }
+
+                        self.name_field(&asked);
+                    }
+
+                    return self.put_struct(self.scratch, &args[1], ip.r#type.aggregate.as_ref(), false);
+                }
+
+                if matches!(ip.r#type.kind, BytecodeTypeKind::Void | BytecodeTypeKind::Struct) {
                     return self.fail(format!("a field of {:?}", ip.r#type.kind));
-                };
+                }
 
                 // Into a struct kept in the frame: the frame word, narrowed as the field is
-                if let Some(kept) = self.frame_struct_of(&args[0]) {
-                    let handler = match ip.r#type.kind {
-                        BytecodeTypeKind::I32 => h!(ForgeOps::copy::<Int32Wide>),
-                        BytecodeTypeKind::I1 | BytecodeTypeKind::I8 => h!(ForgeOps::copy::<ByteWide>),
-                        BytecodeTypeKind::F32 => h!(ForgeOps::copy_real::<Single32>),
-                        _ => h!(ForgeOps::copy::<Whole>),
-                    };
-                    self.emit(handler, kept.0 + word, a1, 0, None, None, 0);
+                if let Some((base, _)) = self.frame_struct_of(&args[0]) {
+                    // Unless it was worked out there
+                    if a1 != base + word {
+                        self.emit(Self::narrowed_copy(&ip.r#type), base + word, a1, 0, None, None, 0);
+                    }
+
                     return true;
                 }
 
-                self.emit(store, 0, a0, word, None, None, a1);
-                self.name_field(ip);
+                self.store_field(&ip.r#type, holder, from, Self::place_of(ip), a1);
+                self.name_field(&asked);
                 true
             }
             Op::Switch => {
@@ -1784,9 +1890,16 @@ impl<'a> Lowering<'a> {
                     return false;
                 }
 
-                // A struct kept in the frame goes back as a copy on the heap: the frame does not outlive this
-                if self.frame_struct_of(&args[0]).is_some() {
-                    self.emit(h!(ForgeStructs::materialize), a0, a0, 0, None, None, 0);
+                // A struct kept in the frame goes back as a copy on the heap: the frame does not outlive this. The copy is
+                // made in the word before the struct, which nothing reads again
+                if let Some((part, base)) = self.part_of(&args[0]).and_then(|part| self.frame_structs.get(&part.key).map(|kept| kept.base).map(|base| (part, base))) {
+                    self.new_struct(&part.r#type, base);
+                    if !self.put_struct(base, &args[0], Some(&part.r#type), false) {
+                        return false;
+                    }
+
+                    self.emit(h!(ForgeOps::r#return), base, 0, 0, None, None, 0);
+                    return true;
                 }
 
                 self.emit(h!(ForgeOps::r#return), a0, 0, 0, None, None, 0);
@@ -1929,6 +2042,24 @@ impl<'a> Lowering<'a> {
                 } else if ip.has_result() && !ip.result_is_slot {
                     self.register_types.insert(ip.result, Self::result_type(ip));
                     self.register_ops.insert(ip.result, ip.op);
+                    let held = match ip.op {
+                        Op::New => bridge::type_symbol(ip.symbol.as_ref()),
+                        Op::StringOf | Op::Box => None,
+                        _ => ip.r#type.aggregate.clone(),
+                    };
+                    if let Some(held) = held.filter(|held| held.aggregate_kind() == AggregateKind::Struct) {
+                        self.register_structs.insert(ip.result, held);
+                    }
+
+                    if ip.op == Op::StaticAddr && bridge::field_symbol(ip.symbol.as_ref()).is_some_and(|field| Self::is_open(&field)) {
+                        self.open_statics.insert(ip.result);
+                    }
+                }
+
+                for (k, operand) in ip.args().iter().enumerate() {
+                    if operand.kind() == OperandKind::Register && !(k == 0 && matches!(ip.op, Op::FieldLoad | Op::FieldStore)) {
+                        self.whole.insert(operand.index());
+                    }
                 }
 
                 for target in ip.targets() {
@@ -2097,7 +2228,12 @@ impl<'a> Lowering<'a> {
     //      T ends as in 2 into F's local, and nothing else reads either: the left-hand side of a
     //      `&&`. False skips straight to F2; true runs T, which decides for itself.
     fn fuse(&mut self, code: &[BytecodeInstruction], i: usize) -> i32 {
-        if self.dynamic_unbox(code, i) || self.array_field(code, i) || self.bitwise_chain(code, i) || self.chain(code, i) || self.field_through(code, i) {
+        let fused = self.array_field(code, i);
+        if fused > 0 {
+            return fused;
+        }
+
+        if self.dynamic_unbox(code, i) || self.bitwise_chain(code, i) || self.chain(code, i) || self.field_through(code, i) {
             return 2;
         }
 
@@ -2332,9 +2468,9 @@ impl<'a> Lowering<'a> {
             return false;
         }
 
-        let Some(word) = Self::field_word(address) else {
+        if Self::field_word(address).is_none() {
             return false;
-        };
+        }
 
         if address.args().is_empty() || self.frame_struct_of(&address.args()[0]).is_some() {
             return false;
@@ -2353,28 +2489,8 @@ impl<'a> Lowering<'a> {
         if used.op == Op::Load && used.args().len() == 1 && Self::reads(&used.args()[0], address) {
             let (mut width, mut is_float) = (0, false);
             let to = self.destination(used, &mut width, &mut is_float);
-            if used.r#type.is_float() {
-                if used.result_is_slot && !is_float {
-                    return false;
-                }
-
-                let handler = if width == 4 && is_float {
-                    h!(ForgeOps::load_field_real::<Single32>)
-                } else {
-                    h!(ForgeOps::load_field_real::<Double64>)
-                };
-                self.emit(handler, to, target, word, None, None, 0);
-            } else {
-                if is_float || used.r#type.kind == BytecodeTypeKind::Struct {
-                    return false;
-                }
-
-                let handler = match width {
-                    4 => h!(ForgeOps::load_field::<Int32Wide>),
-                    1 => h!(ForgeOps::load_field::<ByteWide>),
-                    _ => h!(ForgeOps::load_field::<Whole>),
-                };
-                self.emit(handler, to, target, word, None, None, 0);
+            if used.r#type.kind == BytecodeTypeKind::Struct || !self.load_field(used, to, target, 0, Self::place_of(address), width, is_float) {
+                return false;
             }
         } else if used.op == Op::Store && used.args().len() == 2 && Self::reads(&used.args()[1], address) {
             let value = self.word(&used.args()[0]);
@@ -2382,18 +2498,11 @@ impl<'a> Lowering<'a> {
                 return false;
             }
 
-            let store: Option<Named> = match used.r#type.kind {
-                BytecodeTypeKind::I32 => Some(h!(ForgeOps::store_field::<Int32Wide>)),
-                BytecodeTypeKind::I1 | BytecodeTypeKind::I8 => Some(h!(ForgeOps::store_field::<ByteWide>)),
-                BytecodeTypeKind::F32 => Some(h!(ForgeOps::store_field_real::<Single32>)),
-                BytecodeTypeKind::I64 | BytecodeTypeKind::F64 | BytecodeTypeKind::Ptr => Some(h!(ForgeOps::store_field::<Whole>)),
-                _ => None,
-            };
-            let Some(store) = store else {
+            if matches!(used.r#type.kind, BytecodeTypeKind::Void | BytecodeTypeKind::Struct) {
                 return false;
-            };
+            }
 
-            self.emit(store, 0, target, word, None, None, value);
+            self.store_field(&used.r#type, target, 0, Self::place_of(address), value);
         } else {
             return false;
         }
@@ -2503,7 +2612,8 @@ impl<'a> Lowering<'a> {
 
     // `element = array[index]; value = element.field`: keep the object pointer inside one
     // handler. Both original checks still run, in order, and report through the same catch edge.
-    fn array_field(&mut self, code: &[BytecodeInstruction], i: usize) -> bool {
+    // The field may be one of a struct inside the element, at any depth: how many instructions it was, or 0.
+    fn array_field(&mut self, code: &[BytecodeInstruction], i: usize) -> i32 {
         let element = &code[i];
         if element.op != Op::ArrayLoad
             || i + 1 >= code.len()
@@ -2513,64 +2623,88 @@ impl<'a> Lowering<'a> {
             || element.args().len() != 2
             || self.reads_of(element) != 1
         {
-            return false;
+            return 0;
         }
 
-        let field = &code[i + 1];
+        let (mut at, mut inside) = (i + 1, 0);
+        let (mut holder, mut field) = (element, &code[i + 1]);
+        let first = bridge::field_symbol(field.symbol.as_ref());
+        while field.op == Op::FieldLoad && field.has_result() && !field.result_is_slot && at + 1 < code.len() {
+            let Some(further) = Self::inside_of(field) else { break };
+            if !Self::reads(&field.args()[0], holder) || self.reads_of(field) != 1 || field.unwind != element.unwind {
+                break;
+            }
+
+            inside += further;
+            holder = field;
+            at += 1;
+            field = &code[at];
+        }
+
         if field.op != Op::FieldLoad
             || !field.has_result()
             || !field.r#type.is_numeric()
             || field.args().len() != 1
-            || !Self::reads(&field.args()[0], element)
+            || !Self::reads(&field.args()[0], holder)
             || field.unwind != element.unwind
         {
-            return false;
+            return 0;
         }
 
-        let Some(word) = Self::field_word(field) else {
-            return false;
+        let Some(symbol) = first.filter(|_| Self::field_word(field).is_some()) else {
+            return 0;
         };
-        let Some(symbol) = bridge::field_symbol(field.symbol.as_ref()) else {
-            return false;
-        };
-        if self.used_elsewhere(element, field) {
-            return false;
+        if at == i + 1 && self.used_elsewhere(element, field) {
+            return 0;
         }
 
         let array = self.word(&element.args()[0]);
         let index = self.word(&element.args()[1]);
         if array < 0 || index < 0 {
-            return false;
+            return 0;
         }
 
         let (mut width, mut is_float) = (0, false);
         let to = self.destination(field, &mut width, &mut is_float);
-        let handler: ForgeHandler = if field.r#type.is_float() {
-            if field.result_is_slot && !is_float {
-                return false;
-            }
+        let held = Self::plain_of(&element.r#type);
+        if if is_float { !field.r#type.is_float() } else { field.r#type.is_float() && field.result_is_slot } {
+            return 0;
+        }
 
-            if width == 4 && is_float {
-                ForgeArrayFields::load_real::<Single32>
-            } else {
-                ForgeArrayFields::load_real::<Double64>
-            }
-        } else {
-            if is_float {
-                return false;
-            }
-
-            match width {
+        let place = Self::place_of(field);
+        let on = inside + ForgeCells::offset_of(place);
+        let cell = ForgeCells::cell_of(place);
+        let is_single = width == 4 && is_float;
+        let handler: ForgeHandler = match (cell, held.is_some()) {
+            (ForgeCell::Byte, true) => ForgeArrayFields::load_inside::<ByteElement, Whole>,
+            (ForgeCell::Byte, false) => ForgeArrayFields::load_cell::<ByteElement, Whole>,
+            (ForgeCell::Single, true) => ForgeArrayFields::load_inside::<SingleElement, Whole>,
+            (ForgeCell::Single, false) => ForgeArrayFields::load_cell::<SingleElement, Whole>,
+            (ForgeCell::Int, true) if width == 1 => ForgeArrayFields::load_inside::<IntElement, ByteWide>,
+            (ForgeCell::Int, false) if width == 1 => ForgeArrayFields::load_cell::<IntElement, ByteWide>,
+            (ForgeCell::Int, true) => ForgeArrayFields::load_inside::<IntElement, Whole>,
+            (ForgeCell::Int, false) => ForgeArrayFields::load_cell::<IntElement, Whole>,
+            (ForgeCell::Word, true) if field.r#type.is_float() && is_single => ForgeArrayFields::load_inside_real::<Single32>,
+            (ForgeCell::Word, true) if field.r#type.is_float() => ForgeArrayFields::load_inside_real::<Double64>,
+            (ForgeCell::Word, false) if field.r#type.is_float() && is_single => ForgeArrayFields::load_real::<Single32>,
+            (ForgeCell::Word, false) if field.r#type.is_float() => ForgeArrayFields::load_real::<Double64>,
+            (ForgeCell::Word, true) => match width {
+                4 => ForgeArrayFields::load_inside::<LongElement, Int32Wide>,
+                1 => ForgeArrayFields::load_inside::<LongElement, ByteWide>,
+                _ => ForgeArrayFields::load_inside::<LongElement, Whole>,
+            },
+            (ForgeCell::Word, false) => match width {
                 4 => ForgeArrayFields::load::<Int32Wide>,
                 1 => ForgeArrayFields::load::<ByteWide>,
                 _ => ForgeArrayFields::load::<Whole>,
-            }
+            },
         };
-        self.emit_named(handler, format!("array field {}", field.r#type), to, array, index, None, None, word);
+        let d = if held.is_none() && cell == ForgeCell::Word { on / 8 } else { on };
+        self.emit_named(handler, format!("array field {}", field.r#type), to, array, index, None, None, d);
         let made = self.code.len() - 1;
-        self.code[made].instruction.table = ForgeExceptions::name(symbol.name()) as isize as *mut i64;
+        self.code[made].instruction.table = held.map_or_else(|| ForgeExceptions::name(symbol.name()), |held| Self::bytes_of(&held)) as isize as *mut i64;
         self.code[made].not_taken = element.unwind.clone();
-        true
+        (at - i + 1) as i32
     }
 
     // The measured mask-search and sorting loops repeatedly execute these pairs. Keep the set
@@ -2886,6 +3020,7 @@ impl<'a> Lowering<'a> {
             return false;
         }
 
+        ForgeHandlers::library(handler.0);
         self.emit(handler, to, b, c, None, None, d);
         true
     }
@@ -2944,7 +3079,20 @@ impl<'a> Lowering<'a> {
 
     // An object's text: its class's own ToString when it has one (called, and the next instruction
     // skipped), else what the interpreter's Describe writes
-    fn text_of_reference(&mut self, ip: &BytecodeInstruction, from: i32) -> bool {
+    fn text_of_reference(&mut self, ip: &BytecodeInstruction, mut from: i32) -> bool {
+        // A struct is made an object first: it is its class that says how it is written
+        let is_struct = ip.r#type.kind == BytecodeTypeKind::Struct;
+        if is_struct {
+            let boxed = self.destination_of(ip);
+            if boxed == Self::DISCARD {
+                return true;
+            }
+
+            let class = Self::plain_of(&ip.r#type).map_or(0, |held| self.module.type_id(&held));
+            self.emit(h!(ForgeStructs::r#box), boxed, from, class, None, None, 0);
+            from = boxed;
+        }
+
         let mut count = 0;
         let own = self.module.to_string_table(&mut count);
         if !self.lower_site(ip, std::ptr::null_mut(), own, count, &BytecodeType::Pointer, "toString") {
@@ -2954,6 +3102,11 @@ impl<'a> Lowering<'a> {
         let last = self.code.len() - 1;
         self.code[last].instruction.handler = ForgeOps::text_override;
         self.code[last].name = "own ToString".to_string();
+        if is_struct {
+            self.code[last].instruction.b = from;
+            unsafe { *ForgeCallSite::arguments(self.code[last].site) = from };
+        }
+
         self.strings_op(h!(ForgeJSONObjects::describe), ip, from, 0, 0)
     }
 
@@ -3007,6 +3160,7 @@ impl<'a> Lowering<'a> {
                 return self.fail(format!("a call to {} the core cannot read", method.qualified_name()));
             }
 
+            ForgeHandlers::library(host);
             self.emit_named(host, "host".to_string(), to, b, c, None, None, d);
             if !real && !is_float && width < 8 && ip.result_is_slot {
                 self.emit(Self::fit_copy(width), to, to, 0, None, None, 0);
@@ -3103,7 +3257,9 @@ impl<'a> Lowering<'a> {
                 return self.fail(format!("a call to {} with an argument the core cannot read", method.qualified_name()));
             }
 
-            kinds[k] = if matches!(kind, BytecodeTypeKind::Ptr | BytecodeTypeKind::Struct) {
+            kinds[k] = if let Some(held) = self.struct_of(&args[k]).filter(RuntimeLayout::is_plain) {
+                ForgeHostCalls::KIND_STRUCT + self.module.type_id(&held)
+            } else if matches!(kind, BytecodeTypeKind::Ptr | BytecodeTypeKind::Struct) {
                 ForgeHostCalls::KIND_REFERENCE
             } else {
                 ForgeHostCalls::KIND_NUMBER
@@ -3148,21 +3304,201 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    // The plain struct a type is, or None
+    fn plain_of(r#type: &BytecodeType) -> Option<TypeSymbol> {
+        r#type.aggregate.clone().filter(|held| r#type.kind == BytecodeTypeKind::Struct && RuntimeLayout::is_plain(held))
+    }
+
+    // How many values a plain struct has, each a word where it is kept in the frame, and the bytes they take elsewhere
+    fn values_of(plain: &TypeSymbol) -> i32 {
+        RuntimeLayout::of(plain).size() - 1
+    }
+
+    fn bytes_of(plain: &TypeSymbol) -> i32 {
+        RuntimeLayout::of(plain).bytes()
+    }
+
+    // A field read into a register or a local: the holder's word, and how many bytes on from it what holds the field is
+    #[allow(clippy::too_many_arguments)]
+    fn load_field(&mut self, load: &BytecodeInstruction, to: i32, holder: i32, from: i32, place: i32, width: i32, is_float: bool) -> bool {
+        if if is_float { !load.r#type.is_float() } else { load.r#type.is_float() && load.result_is_slot } {
+            return false;
+        }
+
+        let at = from + ForgeCells::offset_of(place);
+        let (handler, at): (Named, i32) = match ForgeCells::cell_of(place) {
+            ForgeCell::Byte => (h!(ForgeOps::load_cell::<ByteElement, Whole>), at),
+            ForgeCell::Single => (h!(ForgeOps::load_cell::<SingleElement, Whole>), at),
+            ForgeCell::Int if width == 1 => (h!(ForgeOps::load_cell::<IntElement, ByteWide>), at),
+            ForgeCell::Int => (h!(ForgeOps::load_cell::<IntElement, Whole>), at),
+            ForgeCell::Word if load.r#type.is_float() && width == 4 && is_float => (h!(ForgeOps::load_field_real::<Single32>), at / 8),
+            ForgeCell::Word if load.r#type.is_float() => (h!(ForgeOps::load_field_real::<Double64>), at / 8),
+            ForgeCell::Word => match width {
+                4 => (h!(ForgeOps::load_field::<Int32Wide>), at / 8),
+                1 => (h!(ForgeOps::load_field::<ByteWide>), at / 8),
+                _ => (h!(ForgeOps::load_field::<Whole>), at / 8),
+            },
+        };
+        self.emit(handler, to, holder, at, None, None, 0);
+        true
+    }
+
+    // A field written, narrowed to its type
+    fn store_field(&mut self, r#type: &BytecodeType, holder: i32, from: i32, place: i32, value: i32) {
+        let at = from + ForgeCells::offset_of(place);
+        let (handler, at): (Named, i32) = match ForgeCells::cell_of(place) {
+            ForgeCell::Byte => (h!(ForgeOps::store_cell::<ByteElement>), at),
+            ForgeCell::Int => (h!(ForgeOps::store_cell::<IntElement>), at),
+            ForgeCell::Single => (h!(ForgeOps::store_cell::<SingleElement>), at),
+            ForgeCell::Word => match r#type.kind {
+                BytecodeTypeKind::I32 => (h!(ForgeOps::store_field::<Int32Wide>), at / 8),
+                BytecodeTypeKind::I1 | BytecodeTypeKind::I8 => (h!(ForgeOps::store_field::<ByteWide>), at / 8),
+                BytecodeTypeKind::F32 => (h!(ForgeOps::store_field_real::<Single32>), at / 8),
+                _ => (h!(ForgeOps::store_field::<Whole>), at / 8),
+            },
+        };
+        self.emit(handler, 0, holder, at, None, None, value);
+    }
+
+    // The struct an operand is, or None when it is none
+    fn struct_of(&self, operand: &BytecodeOperand) -> Option<TypeSymbol> {
+        let held = match operand.kind() {
+            OperandKind::Parameter if self.is_self(operand) => return self.symbol.as_ref().and_then(|s| bridge::container_type(s.container())),
+            OperandKind::Parameter if !self.address_parameters.contains(&operand.index()) => self.parameter_types.get(operand.index() as usize),
+            OperandKind::Register => return self.register_structs.get(&operand.index()).cloned(),
+            OperandKind::Slot => self.slot_types.get(&operand.index()),
+            _ => None,
+        };
+        held.filter(|held| held.kind == BytecodeTypeKind::Struct).and_then(|held| held.aggregate.clone())
+    }
+
+    // A struct method's self: the struct's own pointer, whatever struct it is
+    fn is_self(&self, operand: &BytecodeOperand) -> bool {
+        operand.kind() == OperandKind::Parameter
+            && operand.index() == 0
+            && self.symbol.as_ref().is_some_and(|method| {
+                !method.is_static() && bridge::container_type(method.container()).is_some_and(|c| c.aggregate_kind() == AggregateKind::Struct)
+            })
+    }
+
+    // A static whose word points at the plain struct it holds, as its type does not say it holds one
+    fn is_open(field: &FieldSymbol) -> bool {
+        field.r#type().as_type_parameter().is_some()
+    }
+
+    // What puts a struct where only an address of its own says
+    fn stores_struct(ip: &BytecodeInstruction) -> bool {
+        matches!(ip.op, Op::FieldStore | Op::ArrayStore | Op::StaticStore) && ip.r#type.kind == BytecodeTypeKind::Struct
+    }
+
+    // The struct the next instruction puts where an address points, when that is what it does
+    fn stored_next(&self, address: &BytecodeInstruction) -> Option<TypeSymbol> {
+        let store = self.lowering.get(self.at + 1).filter(|next| next.op == Op::StructStore && Self::reads(&next.args()[0], address))?;
+        bridge::type_symbol(store.symbol.as_ref())
+    }
+
+    fn address_of_static(&mut self, to: i32, field: &FieldSymbol, word: *mut u64) {
+        self.emit(h!(ForgeStructs::address_of_static), to, 0, 0, None, None, 0);
+        let last = self.code.len() - 1;
+        let is_plain = RuntimeLayout::plain_struct(Some(&field.r#type())).is_some();
+        self.code[last].instruction.table = if is_plain { word.wrapping_sub(1) } else { word } as *mut i64;
+    }
+
+    // A struct copied into where an operand says: a local, an address, or a struct read from somewhere
+    fn store_struct(&mut self, into: &BytecodeOperand, value: &BytecodeOperand, r#type: Option<&TypeSymbol>) -> bool {
+        let Some(r#type) = r#type else {
+            return self.fail("a struct copy of no struct");
+        };
+
+        let is_register = into.kind() == OperandKind::Register;
+        let local = if is_register { self.slot_of_register.get(&into.index()).map(|&slot| self.frame_slot(slot)) } else { None };
+        if RuntimeLayout::is_plain(r#type) {
+            if let Some(kept) = self.frame_struct_of(into).map(|kept| kept.0).or_else(|| self.kept_word(into)) {
+                return self.keep(kept, value, r#type);
+            }
+
+            let target = local.unwrap_or_else(|| self.word(into));
+            let is_open = is_register && self.open_statics.contains(&into.index());
+            return self.put_struct(target, value, Some(r#type), is_open);
+        }
+
+        let from = self.word(value);
+        if let Some(local) = local {
+            self.emit(h!(ForgeStructs::store_local), 0, 0, local, None, None, from);
+            return true;
+        }
+
+        let target = self.word(into);
+        if target < 0 {
+            return self.fail("a struct copy into nothing");
+        }
+
+        if self.is_address(into) && !self.is_self(into) {
+            return self.put_struct(target, value, Some(r#type), false);
+        }
+
+        self.emit(h!(ForgeStructs::store_into), 0, target, 0, None, None, from);
+        true
+    }
+
+    // A struct copied over one kept in the frame
+    fn keep(&mut self, kept: i32, value: &BytecodeOperand, r#type: &TypeSymbol) -> bool {
+        if let Some((source, _)) = self.frame_struct_of(value) {
+            self.emit(h!(ForgeStructs::copy_words), kept, source, Self::values_of(r#type), None, None, 0);
+            return true;
+        }
+
+        // A static declared a type parameter holds no struct until the first is put there
+        let may_be_nothing = value.kind() == OperandKind::Register && self.register_ops.get(&value.index()) == Some(&Op::StaticLoad);
+        let from = self.word(value);
+        if from < 0 {
+            return self.fail("a struct copy of nothing");
+        }
+
+        self.emit(h!(ForgeStructs::load_words), may_be_nothing as i32, from, kept, None, None, Self::values_of(r#type));
+        self.name_places(r#type);
+        true
+    }
+
+    // Where the values of the struct the instruction copies are in memory
+    fn name_places(&mut self, r#type: &TypeSymbol) {
+        let last = self.code.len() - 1;
+        self.code[last].instruction.table = self.module.places_of(r#type) as *mut i64;
+    }
+
+    // A struct copied to where a word of the frame is the address of. is_open: what is there is a word that points at it
+    fn put_struct(&mut self, target: i32, value: &BytecodeOperand, r#type: Option<&TypeSymbol>, is_open: bool) -> bool {
+        let from = self.word(value);
+        let Some(r#type) = r#type.filter(|_| target >= 0 && from >= 0) else {
+            return self.fail("a struct copy into nothing");
+        };
+
+        if !RuntimeLayout::is_plain(r#type) {
+            self.emit(h!(ForgeStructs::store_at), 0, target, 0, None, None, from);
+        } else if is_open {
+            let class = self.module.type_id(r#type);
+            self.emit(h!(ForgeStructs::store_plain_at), 0, target, class, None, None, from);
+        } else if let Some((kept, _)) = self.frame_struct_of(value) {
+            self.emit(h!(ForgeStructs::save_words), 0, target, Self::values_of(r#type), None, None, kept);
+            self.name_places(r#type);
+        } else {
+            self.emit(h!(ForgeStructs::move_words), 0, target, Self::bytes_of(r#type), None, None, from);
+        }
+
+        true
+    }
+
     // A store through an address, at the width of what is stored (the slot rules)
     fn store_through(&mut self, ip: &BytecodeInstruction, value: i32, address: i32) -> bool {
         if address < 0 {
             return self.fail("a store through an address the core cannot read");
         }
 
-        let shape = if matches!(ip.r#type.kind, BytecodeTypeKind::Ptr | BytecodeTypeKind::Struct) {
-            FieldShape::full()
-        } else {
-            Widths::shape_of(&ip.r#type)
-        };
-        let handler = match (shape.width, shape.is_float) {
-            (4, true) => h!(ForgeStructs::store_at_word_real::<Single32>),
-            (4, false) => h!(ForgeStructs::store_at_word::<Int32Wide>),
-            (1, _) => h!(ForgeStructs::store_at_word::<ByteWide>),
+        let handler = match ip.r#type.kind {
+            BytecodeTypeKind::I1 | BytecodeTypeKind::I8 => h!(ForgeStructs::store_at_cell::<ByteElement>),
+            BytecodeTypeKind::I32 => h!(ForgeStructs::store_at_cell::<IntElement>),
+            BytecodeTypeKind::F32 => h!(ForgeStructs::store_at_cell::<SingleElement>),
+            BytecodeTypeKind::F64 => h!(ForgeStructs::store_at_word_real::<Double64>),
             _ => h!(ForgeStructs::store_at_word::<Whole>),
         };
         self.emit(handler, 0, address, 0, None, None, value);
@@ -3177,297 +3513,497 @@ impl<'a> Lowering<'a> {
             return self.fail("a load through an address the core cannot read");
         }
 
-        if ip.r#type.is_float() {
-            if ip.result_is_slot && !is_float {
-                return false;
-            }
-
-            let handler = if width == 4 && is_float {
-                h!(ForgeStructs::load_at_real::<Single32>)
-            } else {
-                h!(ForgeStructs::load_at_real::<Double64>)
-            };
-            self.emit(handler, to, address, 0, None, None, 0);
-        } else {
-            if is_float {
-                return false;
-            }
-
-            let handler = match width {
-                4 => h!(ForgeStructs::load_at::<Int32Wide>),
-                1 => h!(ForgeStructs::load_at::<ByteWide>),
-                _ => h!(ForgeStructs::load_at::<Whole>),
-            };
-            self.emit(handler, to, address, 0, None, None, 0);
+        // A struct's address is the struct itself, and so is a struct method's self
+        let from = &ip.args()[0];
+        let is_open = from.kind() == OperandKind::Register && self.open_statics.contains(&from.index());
+        if ip.r#type.kind == BytecodeTypeKind::Struct && (self.is_self(from) || Self::plain_of(&ip.r#type).is_some() && !is_open) {
+            self.emit(h!(ForgeOps::copy::<Whole>), to, address, 0, None, None, 0);
+            return true;
         }
 
+        if if is_float { !ip.r#type.is_float() } else { ip.r#type.is_float() && ip.result_is_slot } {
+            return false;
+        }
+
+        let handler = match (ip.r#type.kind, width) {
+            (BytecodeTypeKind::I1 | BytecodeTypeKind::I8, _) => h!(ForgeStructs::load_at_cell::<ByteElement, Whole>),
+            (BytecodeTypeKind::I32, 1) => h!(ForgeStructs::load_at_cell::<IntElement, ByteWide>),
+            (BytecodeTypeKind::I32, _) => h!(ForgeStructs::load_at_cell::<IntElement, Whole>),
+            (BytecodeTypeKind::F32, _) => h!(ForgeStructs::load_at_cell::<SingleElement, Whole>),
+            (BytecodeTypeKind::F64, 4) => h!(ForgeStructs::load_at_real::<Single32>),
+            (BytecodeTypeKind::F64, _) => h!(ForgeStructs::load_at_real::<Double64>),
+            (_, 4) => h!(ForgeStructs::load_at::<Int32Wide>),
+            (_, 1) => h!(ForgeStructs::load_at::<ByteWide>),
+            _ => h!(ForgeStructs::load_at::<Whole>),
+        };
+        self.emit(handler, to, address, 0, None, None, 0);
         true
     }
 
-    // A field instruction's Table: the field's name, for "was read through a null"
-
-    // Which struct locals can live in the frame, and where: a struct of plain fields (no struct inside)
-    // whose every use is reading or writing a field, copying it whole, passing it to a call (which
-    // copies it, or reads it in place for a struct's own method) or returning it (which copies it to
-    // the heap). Anything else — boxing it, taking a field's address, keeping it as a value — leaves it
-    // on the heap. The blocks go after the slots; the words they take.
+    // Structs kept in the frame, each where its block starts: a local of a struct type, or one just made, whose every use is
+    // reading or writing what is in it, copying it whole, passing it to a call (which copies it, or reads it in place for a
+    // struct's own method), boxing it (a copy) or returning it (a copy on the heap). Anything else leaves it on the heap. A
+    // struct inside one is in its block, so the same is asked of every register one is read into. The blocks go after the
+    // slots; the words they take.
     fn find_frame_structs(&mut self, first: i32) -> i32 {
-        if self.blocks.is_empty() {
-            return 0;
-        }
-
-        // The registers calls leave a struct in (a register is written once)
-        for code in self.codes.iter() {
-            for ip in code.iter() {
-                if matches!(ip.op, Op::Call | Op::CallVirt | Op::CallIface | Op::Invoke)
-                    && ip.has_result()
-                    && !ip.result_is_slot
-                    && ip.r#type.kind == BytecodeTypeKind::Struct
-                    && !self.slot_of_register.contains_key(&ip.result)
-                {
-                    self.struct_results.insert(ip.result);
+        let codes = self.codes.clone();
+        let mut candidates: BTreeMap<i32, TypeSymbol> = BTreeMap::new();
+        for ip in codes.iter().flat_map(|code| code.iter()) {
+            let found = match ip.op {
+                Op::Alloca if ip.r#type.kind == BytecodeTypeKind::Struct => {
+                    self.slot_of_register.get(&ip.result).copied().zip(ip.r#type.aggregate.clone())
                 }
-            }
-        }
-
-        // A struct's `new` with no constructor after it: a register read once, by the copy into a local
-        let mut news: HashMap<i32, TypeSymbol> = HashMap::new();
-        let mut reads: HashMap<i32, i32> = HashMap::new();
-        let mut copied_into: HashMap<i32, i32> = HashMap::new();
-        for code in self.codes.iter() {
-            for ip in code.iter() {
-                if ip.op == Op::New && ip.has_result() && !ip.result_is_slot && !self.slot_of_register.contains_key(&ip.result) {
-                    if let Some(made) = bridge::type_symbol(ip.symbol.as_ref()).filter(|t| t.aggregate_kind() == AggregateKind::Struct) {
-                        news.insert(ip.result, made);
-                    }
-                }
-
-                let args = ip.args();
-                for k in 0..args.len() {
-                    if args[k].kind() != OperandKind::Register {
-                        continue;
-                    }
-
-                    *reads.entry(args[k].index()).or_insert(0) += 1;
-                    if ip.op == Op::StructStore && k == 1 && args.len() == 2 {
-                        if let Some(into) = self.slot_of(&args[0]) {
-                            copied_into.insert(args[k].index(), into);
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut zero_news: HashMap<i32, i32> = HashMap::new();
-        for register in news.keys() {
-            if reads.get(register).copied().unwrap_or(0) == 1 {
-                if let Some(&into) = copied_into.get(register) {
-                    zero_news.insert(*register, into);
-                }
-            }
-        }
-
-        let mut candidates: HashMap<i32, TypeSymbol> = HashMap::new();
-        for ip in self.codes[0].iter() {
-            if ip.op != Op::Alloca {
-                break;
+                Op::New if ip.has_result() && !ip.result_is_slot => bridge::type_symbol(ip.symbol.as_ref())
+                    .filter(|t| t.aggregate_kind() == AggregateKind::Struct)
+                    .map(|made| (!ip.result, made)),
+                _ => None,
+            };
+            let Some((key, r#type)) = found else { continue };
+            if !RuntimeLayout::is_plain(&r#type) || RuntimeLayout::of(&r#type).size() > Self::LARGEST_KEPT {
+                continue;
             }
 
-            if ip.r#type.kind == BytecodeTypeKind::Struct {
-                if let (Some(r#type), Some(&slot)) = (ip.r#type.aggregate.as_ref(), self.slot_of_register.get(&ip.result)) {
-                    if !RuntimeLayout::of(r#type).has_struct_fields() {
-                        candidates.insert(slot, r#type.clone());
-                    }
-                }
+            if key >= 0 {
+                self.local_structs.insert(key, r#type.clone());
             }
+
+            candidates.insert(key, r#type);
         }
 
         if candidates.is_empty() {
             return 0;
         }
 
+        self.find_parts(&candidates);
         let mut addressed: HashSet<i32> = HashSet::new();
-        let mut refused: HashSet<i32> = HashSet::new();
-        let mut loaded: HashMap<i32, i32> = HashMap::new();
-        for code in self.codes.iter() {
-            for ip in code.iter() {
-                if ip.op == Op::Alloca {
+        for ip in codes.iter().flat_map(|code| code.iter()) {
+            if ip.op == Op::Alloca {
+                continue;
+            }
+
+            // Given a struct as it is, not a copy of it: it holds that one from here on
+            if ip.has_result() && ip.result_is_slot {
+                candidates.remove(&ip.result);
+            }
+
+            let called = matches!(ip.op, Op::Call | Op::CallVirt | Op::CallIface | Op::Invoke);
+            for (k, operand) in ip.args().iter().enumerate() {
+                let address = if operand.kind() == OperandKind::Register { self.part_addresses.get(&operand.index()) } else { None };
+                let (key, is_kept, is_pointed);
+                if let Some(address) = address {
+                    key = address.key;
+                    is_pointed = called;
+                    is_kept = called
+                        || match ip.op {
+                            Op::Load => address.inside.is_none() || self.is_part(ip),
+                            Op::Store => k == 1 && address.inside.is_none(),
+                            Op::StructStore => k == 0 && address.inside.is_some(),
+                            _ => false,
+                        };
+                } else if let Some(part) = self.part_of(operand).filter(|part| candidates.contains_key(&part.key)) {
+                    key = part.key;
+                    is_pointed = called || matches!(ip.op, Op::Box | Op::StringOf) || (ip.op == Op::StructStore && k == 1 && self.to_open_static(ip));
+                    is_kept = is_pointed
+                        || match ip.op {
+                            Op::Load => self.is_part(ip),
+                            Op::FieldLoad => ip.r#type.kind != BytecodeTypeKind::Struct || self.is_part(ip),
+                            Op::FieldAddr => ip.has_result() && !ip.result_is_slot && self.part_addresses.contains_key(&ip.result),
+                            Op::FieldStore => k == 0,
+                            Op::StructStore => true,
+
+                            // One made to be handed back is made on the heap
+                            Op::Ret => key >= 0 || part.offset > 0,
+                            _ => false,
+                        };
+                } else {
                     continue;
                 }
 
-                let args = ip.args();
-                for k in 0..args.len() {
-                    let Some(slot) = self.slot_of(&args[k]).filter(|s| candidates.contains_key(s)) else {
-                        continue;
-                    };
-
-                    match ip.op {
-                        Op::FieldLoad | Op::FieldStore if k == 0 => {}
-
-                        // Read whole into a register: the struct's address (it is kept where it can be pointed
-                        // at), the register then used only below
-                        Op::Load if k == 0 && ip.has_result() && !ip.result_is_slot && !self.slot_of_register.contains_key(&ip.result) => {
-                            loaded.insert(ip.result, slot);
-                            addressed.insert(slot);
-                        }
-                        Op::StructStore => {
-                            // Field by field when the other side is kept too, or (into a kept one)
-                            // a parameter or a call's result; through the struct's address otherwise
-                            let other = &args[1 - k];
-                            let inline = if k == 0 {
-                                self.slot_of(other).is_some_and(|source| candidates.contains_key(&source))
-                                    || self.is_struct_parameter(other)
-                                    || self.is_struct_result(other)
-                                    || (other.kind() == OperandKind::Register && zero_news.contains_key(&other.index()))
-                            } else {
-                                self.slot_of(other).is_some_and(|into| candidates.contains_key(&into))
-                            };
-                            if !inline {
-                                addressed.insert(slot);
-                            }
-                        }
-                        Op::Call | Op::CallVirt | Op::CallIface | Op::Invoke => {
-                            addressed.insert(slot);
-                        }
-
-                        // Returned: copied to the heap from where it is (Materialize reads its fields
-                        // in place; compiled code hands them back as values)
-                        Op::Ret => {}
-                        _ => {
-                            refused.insert(slot);
-                        }
-                    }
+                if !is_kept {
+                    candidates.remove(&key);
                 }
-            }
-        }
 
-        // A struct's address read into a register must not outlive the frame: the register is used as the local
-        // is (its fields read and written, copied from or into, passed to a call, returned as a copy). Kept
-        // anywhere or boxed, the struct goes back to the heap
-        if !loaded.is_empty() {
-            for code in self.codes.iter() {
-                for ip in code.iter() {
-                    let args = ip.args();
-                    for k in 0..args.len() {
-                        if args[k].kind() != OperandKind::Register {
-                            continue;
-                        }
-
-                        let Some(&slot) = loaded.get(&args[k].index()) else { continue };
-                        let in_place = match ip.op {
-                            Op::FieldLoad | Op::FieldStore => k == 0,
-                            Op::StructStore => args.len() == 2,
-                            Op::Call | Op::CallVirt | Op::CallIface | Op::Invoke | Op::Ret => true,
-                            _ => false,
-                        };
-                        if !in_place {
-                            refused.insert(slot);
-                        }
-                    }
-                }
-            }
-        }
-
-        // A copy between two kept structs is field by field only while both stay kept: one that is
-        // refused makes the copy go through the other's address
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for code in self.codes.iter() {
-                for ip in code.iter() {
-                    let args = ip.args();
-                    if ip.op != Op::StructStore || args.len() < 2 {
-                        continue;
-                    }
-
-                    let (Some(into), Some(from)) = (self.slot_of(&args[0]), self.slot_of(&args[1])) else {
-                        continue;
-                    };
-
-                    let into_kept = candidates.contains_key(&into) && !refused.contains(&into);
-                    let from_kept = candidates.contains_key(&from) && !refused.contains(&from);
-                    if into_kept && !from_kept && addressed.insert(into) {
-                        changed = true;
-                    }
-
-                    if from_kept && !into_kept && addressed.insert(from) {
-                        changed = true;
-                    }
+                if is_pointed {
+                    addressed.insert(key);
                 }
             }
         }
 
         let mut words = 0;
-        let mut ordered: Vec<(i32, TypeSymbol)> = candidates.into_iter().collect();
-        ordered.sort_by_key(|c| c.0);
-        for (slot, r#type) in ordered {
-            if refused.contains(&slot) {
-                continue;
-            }
-
-            let fields = RuntimeLayout::of(&r#type).shapes().len() as i32;
-            self.frame_structs.insert(slot, (first + words, fields, r#type, addressed.contains(&slot)));
-            words += 1 + fields;
-        }
-
-        // A register read from a kept struct is that struct from here on (its word holds the block's address)
-        for (register, slot) in loaded {
-            if self.frame_structs.contains_key(&slot) {
-                self.loaded_structs.insert(register, slot);
-            }
-        }
-
-        // Only into a struct that stays in the frame, and one of the type made (else the copy reads a real object)
-        for (register, into) in zero_news {
-            if self.frame_structs.get(&into).is_some_and(|kept| kept.2 == news[&register]) {
-                self.zero_news.insert(register, into);
-            }
+        for (key, r#type) in candidates {
+            let addressed = addressed.contains(&key);
+            let taken = if addressed { ForgeCells::words_of(Self::bytes_of(&r#type)) } else { Self::values_of(&r#type) };
+            self.frame_structs.insert(key, FrameStruct { base: first + words, r#type, addressed });
+            words += 1 + taken;
         }
 
         words
     }
 
-    // The struct kept in the frame an operand names, if it names one
-    fn frame_struct_of(&self, operand: &BytecodeOperand) -> Option<(i32, i32, TypeSymbol, bool)> {
-        self.slot_of(operand).and_then(|slot| self.frame_structs.get(&slot).cloned())
-    }
+    // A struct of more words than this is on the heap: a frame is cleared and entered at every call
+    const LARGEST_KEPT: i32 = 128;
 
-    // The slot an operand names: the slot itself, or the register its alloca made
-    fn slot_of(&self, operand: &BytecodeOperand) -> Option<i32> {
-        match operand.kind() {
-            OperandKind::Slot => Some(operand.index()),
-            OperandKind::Register => self
-                .slot_of_register
-                .get(&operand.index())
-                .or_else(|| self.loaded_structs.get(&operand.index()))
-                .copied(),
-            _ => None,
+    // The registers that are a struct that may be kept, or one inside it, or the address of something in it
+    fn find_parts(&mut self, candidates: &BTreeMap<i32, TypeSymbol>) {
+        let codes = self.codes.clone();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for ip in codes.iter().flat_map(|code| code.iter()) {
+                if !matches!(ip.op, Op::Load | Op::FieldLoad | Op::FieldAddr | Op::New)
+                    || !ip.has_result()
+                    || ip.result_is_slot
+                    || self.parts.contains_key(&ip.result)
+                    || self.part_addresses.contains_key(&ip.result)
+                {
+                    continue;
+                }
+
+                if ip.op == Op::New {
+                    let Some(made) = candidates.get(&!ip.result) else { continue };
+                    self.parts.insert(ip.result, Part { key: !ip.result, offset: 0, r#type: made.clone() });
+                    changed = true;
+                    continue;
+                }
+
+                let Some(from) = ip.args().first() else { continue };
+                if ip.op == Op::Load && from.kind() == OperandKind::Register {
+                    if let Some(address) = self.part_addresses.get(&from.index()).cloned() {
+                        let Some(held) = address.inside else { continue };
+                        self.parts.insert(ip.result, Part { key: address.key, offset: address.word, r#type: held });
+                        changed = true;
+                        continue;
+                    }
+                }
+
+                let Some(part) = self.part_of(from).filter(|part| candidates.contains_key(&part.key)) else { continue };
+                if ip.op == Op::Load {
+                    self.parts.insert(ip.result, part);
+                } else {
+                    let Some(word) = Self::field_word(ip) else { continue };
+                    let inside = bridge::field_symbol(ip.symbol.as_ref()).and_then(|field| RuntimeLayout::plain_struct(Some(&field.r#type())));
+                    let at = part.offset + if inside.is_none() { word } else { word - 1 };
+                    if ip.op == Op::FieldAddr {
+                        self.part_addresses.insert(ip.result, PartAddress { key: part.key, word: at, inside });
+                    } else if let Some(inside) = inside {
+                        self.parts.insert(ip.result, Part { key: part.key, offset: at, r#type: inside });
+                    } else {
+                        continue;
+                    }
+                }
+
+                changed = true;
+            }
         }
     }
 
-    // A register a call's struct result is in: an object the callee made, always there to be read
-    fn is_struct_result(&self, operand: &BytecodeOperand) -> bool {
-        operand.kind() == OperandKind::Register && self.struct_results.contains(&operand.index())
+    fn is_part(&self, ip: &BytecodeInstruction) -> bool {
+        ip.has_result() && !ip.result_is_slot && self.parts.contains_key(&ip.result)
     }
 
-    // A by-value struct parameter: the caller's struct, always there to be read
-    fn is_struct_parameter(&self, operand: &BytecodeOperand) -> bool {
-        operand.kind() == OperandKind::Parameter
-            && !self.address_parameters.contains(&operand.index())
-            && (operand.index() as usize) < self.parameter_types.len()
-            && self.parameter_types[operand.index() as usize].kind == BytecodeTypeKind::Struct
+    fn to_open_static(&self, ip: &BytecodeInstruction) -> bool {
+        ip.args()[0].kind() == OperandKind::Register && self.open_statics.contains(&ip.args()[0].index())
     }
 
-    fn fields_of(r#type: &TypeSymbol) -> Vec<Option<FieldSymbol>> {
-        let layout = RuntimeLayout::of(r#type);
-        let mut fields: Vec<Option<FieldSymbol>> = vec![None; layout.shapes().len()];
-        for (field, &index) in layout.indices().iter() {
-            if (index as usize) < fields.len() {
-                fields[index as usize] = Some(field.clone());
+    // A field of a kept struct is a word of this frame: what only reads it reads it there, as long as nothing writes it
+    // before the last of them, and what is worked out only to be put in it is worked out there, as long as nothing looks at
+    // it before it is put
+    fn find_in_place(&mut self) {
+        for b in 0..self.blocks.len() {
+            let block = self.blocks[b].clone();
+            let code = self.codes[b].clone();
+            for i in 0..code.len() {
+                let ip = &code[i];
+                if ip.op != Op::FieldLoad || !ip.has_result() || ip.result_is_slot || ip.r#type.kind == BytecodeTypeKind::Struct {
+                    continue;
+                }
+
+                let Some(word) = self.field_of_kept(ip) else { continue };
+                let last = self.last_read(ip.result, &block);
+                if last > i as i32 && !(i + 1..=last as usize).any(|k| self.touches(&code[k], word, false)) {
+                    self.in_place.insert(ip.result, word);
+                }
+            }
+
+            for at in 1..code.len() {
+                let store = &code[at];
+                if store.op != Op::FieldStore
+                    || store.args()[1].kind() != OperandKind::Register
+                    || self.in_place.contains_key(&store.args()[1].index())
+                {
+                    continue;
+                }
+
+                let Some(word) = self.field_of_kept(store) else { continue };
+                let register = store.args()[1].index();
+                let makes = |ip: &BytecodeInstruction| ip.has_result() && !ip.result_is_slot && ip.result == register;
+                let maker = code[..at].iter().rev().find(|ip| makes(ip) || ip.unwind.is_some() || self.touches(ip, word, true));
+                if let Some(maker) = maker {
+                    if makes(maker)
+                        && maker.unwind.is_none()
+                        && Self::works_out_once(maker.op)
+                        && maker.r#type.kind == store.r#type.kind
+                        && self.reads_of(maker) == 1
+                        && self.last_read(register, &block) == at as i32
+                    {
+                        self.in_place.insert(register, word);
+                    }
+                }
+            }
+        }
+    }
+
+    // The frame word of the field an instruction reads or writes, when it is one of a kept struct
+    fn field_of_kept(&self, ip: &BytecodeInstruction) -> Option<i32> {
+        let (base, _) = self.frame_struct_of(&ip.args()[0])?;
+        Some(base + Self::field_word(ip)?)
+    }
+
+    // What reads all its operands and then writes its result, at the width of its type
+    fn works_out_once(op: Op) -> bool {
+        matches!(op, Op::Add | Op::Sub | Op::Mul | Op::AddReal | Op::SubReal | Op::MulReal | Op::DivReal)
+    }
+
+    // The last instruction of a block that reads a register, or -1 when another block reads it
+    fn last_read(&self, register: i32, block: &BlockRef) -> i32 {
+        let Some(sites) = self.read_sites.get(&(OperandKind::Register, register)) else { return -1 };
+        if sites.iter().any(|(site, _)| site != block) {
+            return -1;
+        }
+
+        sites.iter().map(|&(_, at)| at).max().unwrap_or(-1)
+    }
+
+    // Whether every word of a kept struct is written after here, in this block, before any is read: no zero is ever seen
+    fn is_filled(&self, key: i32, kept: &FrameStruct, code: &[BytecodeInstruction], from: usize) -> bool {
+        let mut empty: HashSet<i32> = (kept.base + 1..kept.base + RuntimeLayout::of(&kept.r#type).size()).collect();
+        for ip in code[from..].iter() {
+            if empty.is_empty() {
+                return true;
+            }
+
+            if ip.op == Op::Alloca {
+                continue;
+            }
+
+            if ip.unwind.is_some() || (ip.op == Op::New && ip.has_result() && !ip.result_is_slot && !ip.result == key) {
+                return false;
+            }
+
+            if ip.op == Op::StructStore && self.part_of(&ip.args()[0]).is_some_and(|whole| whole.offset == 0 && whole.key == key) {
+                return self.part_of(&ip.args()[1]).map(|from| from.key) != Some(key);
+            }
+
+            let mut written = None;
+            if ip.op == Op::FieldStore {
+                written = self.field_of_kept(ip);
+            }
+
+            if written.is_none() && ip.has_result() && !ip.result_is_slot && Self::works_out_once(ip.op) {
+                written = self.in_place.get(&ip.result).copied();
+            }
+
+            if empty.iter().any(|&word| Some(word) != written && self.touches(ip, word, true)) {
+                return false;
+            }
+
+            for operand in ip.args() {
+                let read = if operand.kind() == OperandKind::Register { self.in_place.get(&operand.index()).copied() } else { None };
+                if read.is_some_and(|word| empty.contains(&word)) && !(ip.op == Op::FieldStore && read == written) {
+                    return false;
+                }
+            }
+
+            if let Some(word) = written {
+                empty.remove(&word);
             }
         }
 
-        fields
+        empty.is_empty()
+    }
+
+    // Whether an instruction may write a word of a kept struct (or read it, when that is asked too)
+    fn touches(&self, ip: &BytecodeInstruction, word: i32, reads: bool) -> bool {
+        if ip.op == Op::New && ip.has_result() && !ip.result_is_slot && self.holds(!ip.result, word) {
+            return true;
+        }
+
+        let called = matches!(
+            ip.op,
+            Op::Call | Op::CallVirt | Op::CallIface | Op::CallDelegate | Op::Invoke | Op::DynamicCall | Op::DynamicInvoke
+        );
+        for (k, operand) in ip.args().iter().enumerate() {
+            if operand.kind() == OperandKind::Register {
+                if self.part_addresses.get(&operand.index()).is_some_and(|address| self.holds(address.key, word)) {
+                    return true;
+                }
+
+                if reads && self.in_place.get(&operand.index()) == Some(&word) {
+                    return true;
+                }
+            }
+
+            let Some(part) = self.part_of(operand).filter(|part| self.holds(part.key, word)) else { continue };
+
+            // Another field of it, or a struct inside it read into a register, is nothing to this one
+            let touched = match ip.op {
+                Op::FieldLoad | Op::FieldStore if k == 0 && ip.r#type.kind != BytecodeTypeKind::Struct => {
+                    let field = Self::field_word(ip).map(|field| self.frame_structs[&part.key].base + part.offset + field);
+                    field == Some(word) && (reads || ip.op == Op::FieldStore)
+                }
+                Op::StructStore => k == 0 || reads,
+                Op::Load | Op::FieldLoad | Op::FieldAddr => false,
+                _ => called || reads,
+            };
+            if touched {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    fn holds(&self, key: i32, word: i32) -> bool {
+        self.frame_structs
+            .get(&key)
+            .is_some_and(|kept| !kept.addressed && word >= kept.base && word < kept.base + RuntimeLayout::of(&kept.r#type).size())
+    }
+
+    // The struct that may be kept an operand names, and where in it: a local (the slot itself, or the register its alloca
+    // made), or a register one was read into
+    fn part_of(&self, operand: &BytecodeOperand) -> Option<Part> {
+        let slot = match operand.kind() {
+            OperandKind::Slot => operand.index(),
+            OperandKind::Register => {
+                if let Some(part) = self.parts.get(&operand.index()) {
+                    return Some(part.clone());
+                }
+
+                *self.slot_of_register.get(&operand.index())?
+            }
+            _ => return None,
+        };
+        self.local_structs.get(&slot).map(|r#type| Part { key: slot, offset: 0, r#type: r#type.clone() })
+    }
+
+    // The struct kept in the frame an operand names, if it names one: where its block starts
+    fn frame_struct_of(&self, operand: &BytecodeOperand) -> Option<(i32, TypeSymbol)> {
+        let part = self.part_of(operand)?;
+        self.frame_structs.get(&part.key).filter(|kept| !kept.addressed).map(|kept| (kept.base + part.offset, part.r#type))
+    }
+
+    // The kept struct a register is, by where its block starts
+    fn kept_part(&self, ip: &BytecodeInstruction) -> Option<i32> {
+        if !ip.has_result() || ip.result_is_slot {
+            return None;
+        }
+
+        let part = self.parts.get(&ip.result)?;
+        self.frame_structs.get(&part.key).filter(|kept| !kept.addressed).map(|kept| kept.base + part.offset)
+    }
+
+    // The frame word an address is of, when it is one in a kept struct
+    fn kept_word(&self, operand: &BytecodeOperand) -> Option<i32> {
+        if operand.kind() == OperandKind::Register { self.kept_address(operand.index()) } else { None }
+    }
+
+    fn kept_address(&self, register: i32) -> Option<i32> {
+        let address = self.part_addresses.get(&register)?;
+        self.frame_structs.get(&address.key).filter(|kept| !kept.addressed).map(|kept| kept.base + address.word)
+    }
+
+    // A struct made where it is kept, all zeros; false when it is not kept
+    fn keep_struct(&mut self, key: i32, to: i32, code: &[BytecodeInstruction], at: usize) -> bool {
+        let Some(kept) = self.frame_structs.get(&key).cloned() else {
+            return false;
+        };
+
+        if !kept.addressed && self.is_filled(key, &kept, code, at + 1) {
+            return true;
+        }
+
+        if kept.addressed {
+            let words = ForgeCells::words_of(Self::bytes_of(&kept.r#type));
+            self.emit((ForgeStructs::frame_struct, "kept struct"), to, words, kept.base, None, None, 0);
+        } else {
+            self.emit((ForgeStructs::frame_struct_local, "kept words"), to, Self::values_of(&kept.r#type), kept.base, None, None, 0);
+        }
+
+        true
+    }
+
+    // A struct or an object on the heap, the structs inside it made with it
+    fn new_struct(&mut self, r#type: &TypeSymbol, to: i32) {
+        let is_deep = !ForgeStructStorage::of(r#type).nested.is_empty();
+        let handler = if is_deep { h!(ForgeStructs::new_deep) } else { h!(ForgeOps::new_object) };
+        let d = self.module.type_id(r#type);
+        self.emit(handler, to, 0, 1 + ForgeCells::words_of(Self::bytes_of(r#type)), None, None, d);
+    }
+
+    // A field of a kept struct, where this instruction's result goes
+    fn copy_word(&mut self, ip: &BytecodeInstruction, word: i32) -> bool {
+        let (mut width, mut is_float) = (0, false);
+        let to = self.destination(ip, &mut width, &mut is_float);
+        if ip.r#type.is_float() {
+            if ip.result_is_slot && !is_float {
+                return false;
+            }
+
+            let handler = if width == 4 && is_float { h!(ForgeOps::copy_real::<Single32>) } else { h!(ForgeOps::copy_real::<Double64>) };
+            self.emit(handler, to, word, 0, None, None, 0);
+            return true;
+        }
+
+        if is_float {
+            return false;
+        }
+
+        self.emit(Self::fit_copy(width), to, word, 0, None, None, 0);
+        true
+    }
+
+    // The object a field is asked of, and how far into it what is asked is: the operand itself, or what it is inside
+    fn holder(&self, operand: &BytecodeOperand, word: i32) -> (i32, i32, Option<FieldSymbol>) {
+        let inside = if operand.kind() == OperandKind::Register { self.insides.get(&operand.index()) } else { None };
+        inside.map_or((word, 0, None), |(holder, from, first)| (*holder, *from, Some(first.clone())))
+    }
+
+    // How many bytes into an object the struct a field holds is, when it is in the object's own words
+    fn inside_of(ip: &BytecodeInstruction) -> Option<i32> {
+        let field = bridge::field_symbol(ip.symbol.as_ref()).filter(|field| !field.is_static())?;
+        RuntimeLayout::plain_struct(Some(&field.r#type()))?;
+        Self::field_word(ip)?;
+        Some(ForgeCells::offset_of(Self::place_of(ip)) - 8)
+    }
+
+    // Whether a register is first read by a field of it, in this block, with nothing in between that does anything but work
+    // a number out: what its own instruction would have faulted with is then faulted with there
+    fn is_read_next(&self, ip: &BytecodeInstruction) -> bool {
+        for next in self.lowering[self.at + 1..].iter() {
+            if next.unwind != ip.unwind {
+                return false;
+            }
+
+            if matches!(next.op, Op::FieldLoad | Op::FieldStore) && Self::reads(&next.args()[0], ip) {
+                return Self::inside_of(next).is_none() || !self.whole.contains(&next.result);
+            }
+
+            if !Self::works_out_once(next.op) && !matches!(next.op, Op::ConstInt | Op::ConstBool | Op::ConstFloat) {
+                return false;
+            }
+        }
+
+        false
+    }
+
+    // A copy into a field of this type, narrowed as the field is
+    fn narrowed_copy(r#type: &BytecodeType) -> Named {
+        match r#type.kind {
+            BytecodeTypeKind::I32 => h!(ForgeOps::copy::<Int32Wide>),
+            BytecodeTypeKind::I1 | BytecodeTypeKind::I8 => h!(ForgeOps::copy::<ByteWide>),
+            BytecodeTypeKind::F32 => h!(ForgeOps::copy_real::<Single32>),
+            _ => h!(ForgeOps::copy::<Whole>),
+        }
     }
 
     // The member an `any` is asked for, by its name's id
@@ -3477,23 +4013,23 @@ impl<'a> Lowering<'a> {
         self.code[last].instruction.table = ForgeExceptions::name(&name) as isize as *mut i64;
     }
 
-    fn name_field(&mut self, ip: &BytecodeInstruction) {
-        let field = bridge::field_symbol(ip.symbol.as_ref()).expect("a field");
+    fn name_field(&mut self, field: &FieldSymbol) {
         let last = self.code.len() - 1;
         self.code[last].instruction.table = ForgeExceptions::name(field.name()) as isize as *mut i64;
     }
 
-    // The word of an object a field is at: after the type id, at RuntimeLayout's index, which is the
+    // The word of an object a field is at: after the type id, where RuntimeLayout puts it, which is the
     // same in every class deriving from the one that declared it (a base's fields come first)
     fn field_word(ip: &BytecodeInstruction) -> Option<i32> {
         let field = bridge::field_symbol(ip.symbol.as_ref()).filter(|f| !f.is_static())?;
         let owner = bridge::container_type(field.container())?;
-        let index = RuntimeLayout::index_of(Some(&owner), &field);
-        if index < 0 {
-            None
-        } else {
-            Some(1 + index)
-        }
+        Some(RuntimeLayout::word_of(Some(&owner), &field)).filter(|&word| word >= 0)
+    }
+
+    // Where a field is in memory, of an instruction field_word finds one for
+    fn place_of(ip: &BytecodeInstruction) -> i32 {
+        let Some(field) = bridge::field_symbol(ip.symbol.as_ref()) else { return -1 };
+        RuntimeLayout::place_of(bridge::container_type(field.container()).as_ref(), &field)
     }
 
     // A virtual or interface call: the callee found through the receiver's type id in a table of
@@ -3503,6 +4039,15 @@ impl<'a> Lowering<'a> {
         let Some(method) = method.filter(|_| !ip.args().is_empty()) else {
             return self.fail("a virtual call with no method");
         };
+
+        // A struct says what it is here, not when it runs: the method is its class's own
+        if let Some(held) = self.struct_of(&ip.args()[0]).filter(RuntimeLayout::is_plain) {
+            let Some(own) = self.module.r#override(&held, &method) else {
+                return self.fail(format!("a call of '{}' on a struct that has none", method.name()));
+            };
+
+            return self.lower_direct(ip, &own);
+        }
 
         // A method the runtime implements: an override if the object's class has one, else its own
         if method.intrinsic() != Intrinsic::None {
@@ -3547,8 +4092,12 @@ impl<'a> Lowering<'a> {
             return true;
         }
 
+        self.lower_direct(ip, &target)
+    }
+
+    fn lower_direct(&mut self, ip: &BytecodeInstruction, target: &FunctionRef) -> bool {
         let mut why = None;
-        let callee = self.module.prepare(&target, &mut why);
+        let callee = self.module.prepare(target, &mut why);
         let (name, returns) = {
             let read = target.borrow();
             (read.name().to_string(), read.return_type.clone())
@@ -3596,6 +4145,7 @@ impl<'a> Lowering<'a> {
         };
         let to = self.destination_of(ip);
         let d = if element.kind == BytecodeTypeKind::F32 { 1 } else { 0 };
+        ForgeHandlers::library(handler);
         self.emit_named(handler, format!("fill {}", element), to, source, value, None, None, d);
         true
     }
@@ -3653,6 +4203,7 @@ impl<'a> Lowering<'a> {
             _ => ForgeBulk::concat::<BulkLongCopy>,
         };
         let to = self.destination_of(ip);
+        ForgeHandlers::library(handler);
         self.emit_named(handler, format!("{}{}", if slice { "slice " } else { "concat " }, element), to, source, other, None, None, end);
         let made = self.code.len() - 1;
         self.code[made].instruction.table = ForgeArrays::info(&declared) as usize as *mut i64;
@@ -3690,6 +4241,7 @@ impl<'a> Lowering<'a> {
         let handler = handler.expect("a math handler");
         let b = self.word(&args[0]);
         let c = if args.len() > 1 { self.word(&args[1]) } else { 0 };
+        ForgeHandlers::library(handler);
         self.emit_named(handler, "handler".to_string(), to, b, c, None, None, 0);
         let d = if args.len() > 2 { self.word(&args[2]) } else { 0 };
         let last = self.code.len() - 1;
@@ -4028,6 +4580,31 @@ impl<'a> Lowering<'a> {
             h!(ForgeOps::negate_real::<Double64>)
         }
     }
+}
+
+// A struct kept in the frame: where its block starts, its class, and whether anything takes its address (rather than only
+// reading, writing and copying its words)
+#[derive(Clone)]
+struct FrameStruct {
+    base: i32,
+    r#type: TypeSymbol,
+    addressed: bool,
+}
+
+// A kept struct or one inside it: which, how many words into it, and of what class
+#[derive(Clone)]
+struct Part {
+    key: i32,
+    offset: i32,
+    r#type: TypeSymbol,
+}
+
+// The address of a word of a kept struct, and the class of the struct it holds, if it does
+#[derive(Clone)]
+struct PartAddress {
+    key: i32,
+    word: i32,
+    inside: Option<TypeSymbol>,
 }
 
 // A lowered instruction before its targets are pointers

@@ -28,6 +28,8 @@ use crate::semantics::builtins::{Builtins, Intrinsic};
 use crate::semantics::conversion::Conversions;
 use crate::semantics::instantiations::Instantiations;
 use crate::semantics::literals::Literals;
+use crate::bytecode::layout::Layout;
+use crate::runtime::runtime_layout::RuntimeLayout;
 use crate::semantics::owned::Owned;
 use crate::semantics::r#type::{ASLType, TypeKind, TypeSystem};
 use crate::semantics::symbol::{
@@ -128,16 +130,6 @@ impl<K: Hash + Eq + Clone, V> OrderedMap<K, V> {
         self.index.insert(key.clone(), self.entries.len());
         self.entries.push((key, value));
         None
-    }
-
-    /// Adds a key that is not there yet (the C#'s `TryAdd`).
-    pub fn try_add(&mut self, key: K, value: V) -> bool {
-        if self.index.contains_key(&key) {
-            return false;
-        }
-
-        self.insert(key, value);
-        true
     }
 
     /// The keys, in order.
@@ -564,6 +556,10 @@ impl Compilation {
 
         for (r#type, file) in self.type_file_list().into_iter().filter(|(t, _)| !t.is_shape()) {
             self.declare_members(&r#type, &file);
+        }
+
+        for (r#type, file) in self.type_file_list().into_iter().filter(|(t, _)| t.aggregate_kind() == AggregateKind::Struct) {
+            self.check_struct_fields(&r#type, &file);
         }
 
         for file in self.files() {
@@ -2094,6 +2090,59 @@ impl Compilation {
         }
 
         false
+    }
+
+    // A struct's fields are stored in it, so one that holds the struct itself would have no end: the error is at the field
+    fn check_struct_fields(&self, r#type: &TypeSymbol, file: &ParsedFile) {
+        for field in Self::stored_fields(r#type) {
+            let held = field.r#type();
+            if Layout::struct_of(Some(&held)).is_none() || !Self::holds(&held, r#type, &mut HashSet::new()) {
+                continue;
+            }
+
+            self.diagnostics_mut()
+                .error(
+                    DiagId::StructInItself,
+                    field.span(),
+                    format!("'{}' cannot hold '{held}' in '{}': it would hold itself", r#type.name(), field.name()),
+                    Some(&file.file),
+                )
+                .push(Note::new(
+                    Span::default(),
+                    format!("a struct is stored where its field is; make it a class, '{held}?' or an array"),
+                ));
+        }
+    }
+
+    fn stored_fields(r#type: &TypeSymbol) -> Vec<FieldSymbol> {
+        let members = r#type.members_ref();
+        let fields = members.iter().filter_map(|m| match m {
+            Symbol::Field(f) if !f.is_static() => Some(f.clone()),
+            _ => None,
+        });
+        fields.collect()
+    }
+
+    // Whether a value of a struct type has one of the struct in it, at any depth
+    fn holds(held: &ASLType, r#type: &TypeSymbol, seen: &mut HashSet<ASLType>) -> bool {
+        let Some(aggregate) = held.as_aggregate() else {
+            return false;
+        };
+        if Layout::struct_of(Some(held)).is_none() || !seen.insert(held.clone()) {
+            return false;
+        }
+
+        let made = aggregate.definition();
+        let definition = made.instantiated_from().unwrap_or_else(|| made.clone());
+        if definition == *r#type {
+            return true;
+        }
+
+        let arguments: Vec<ASLType> =
+            if made.instantiated_from().is_none() { aggregate.type_arguments().to_vec() } else { made.type_arguments().to_vec() };
+        Self::stored_fields(&definition)
+            .iter()
+            .any(|f| Self::holds(&RuntimeLayout::resolve(f.r#type(), &definition, &arguments), r#type, seen))
     }
 
     fn declare_type_parameters(

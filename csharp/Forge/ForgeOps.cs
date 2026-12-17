@@ -300,7 +300,7 @@ internal static unsafe class ForgeOps
         where TOp : struct, IRealOp
         where TFit : struct, IFitReal
     {
-        f[ip->A] = TFit.Fit(TOp.Do(R(f[ip->B]), R((ulong)ip->Table)));
+        f[ip->A] = TFit.Fit(TOp.Do(R(f[ip->B]), R(ip->Real)));
         return ip + 1;
     }
 
@@ -316,7 +316,7 @@ internal static unsafe class ForgeOps
         where TTest : struct, IRealTest
         where TFit : struct, IFitInt
     {
-        f[ip->A] = TFit.Fit(TTest.Test(R(f[ip->B]), R((ulong)ip->Table)) ? 1 : 0);
+        f[ip->A] = TFit.Fit(TTest.Test(R(f[ip->B]), R(ip->Real)) ? 1 : 0);
         return ip + 1;
     }
 
@@ -326,7 +326,7 @@ internal static unsafe class ForgeOps
 
     public static ForgeInstruction* BranchRealK<TTest>(ForgeInstruction* ip, ulong* f)
         where TTest : struct, IRealTest
-        => TTest.Test(R(f[ip->B]), R((ulong)ip->Table)) ? ip->Taken : ip->NotTaken;
+        => TTest.Test(R(f[ip->B]), R(ip->Real)) ? ip->Taken : ip->NotTaken;
 
     public static ForgeInstruction* BranchIntKTick<TTest>(ForgeInstruction* ip, ulong* f)
         where TTest : struct, IIntTest
@@ -339,7 +339,7 @@ internal static unsafe class ForgeOps
         where TTest : struct, IRealTest
     {
         ForgeLimits.Tick(f);
-        return TTest.Test(R(f[ip->B]), R((ulong)ip->Table)) ? ip->Taken : ip->NotTaken;
+        return TTest.Test(R(f[ip->B]), R(ip->Real)) ? ip->Taken : ip->NotTaken;
     }
 
     public static ForgeInstruction* BranchIf(ForgeInstruction* ip, ulong* f)
@@ -809,6 +809,36 @@ internal static unsafe class ForgeOps
         }
 
         target[ip->C] = TFit.Fit(R(f[ip->D]));
+        return ip + 1;
+    }
+
+    // The same of a plain struct's field that takes less than a word, C bytes on
+    public static ForgeInstruction* LoadCell<TElement, TFit>(ForgeInstruction* ip, ulong* f)
+        where TElement : struct, IElement
+        where TFit : struct, IFitInt
+    {
+        var target = (byte*)f[ip->B];
+        if (target == null)
+        {
+            return ForgeExceptions.Raise(ip, f, "System.NullReferenceException",
+                $"'{ForgeExceptions.NameOf((int)(nint)ip->Table)}' was read through a null");
+        }
+
+        f[ip->A] = TFit.Fit((long)TElement.Load(target + ip->C, 0));
+        return ip + 1;
+    }
+
+    public static ForgeInstruction* StoreCell<TElement>(ForgeInstruction* ip, ulong* f)
+        where TElement : struct, IElement
+    {
+        var target = (byte*)f[ip->B];
+        if (target == null)
+        {
+            return ForgeExceptions.Raise(ip, f, "System.NullReferenceException",
+                $"'{ForgeExceptions.NameOf((int)(nint)ip->Table)}' was read through a null");
+        }
+
+        TElement.Store(target + ip->C, 0, f[ip->D]);
         return ip + 1;
     }
 

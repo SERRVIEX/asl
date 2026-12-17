@@ -19,6 +19,11 @@ if '--clear' in sys.argv:
         f.unlink()
     sys.exit(0)
 
+# What is about .NET itself, with nothing in Rust to test
+only_csharp = {
+    'ASL.Tests.Unit.LimitTests.TheGarbageCollectorsPausesAreNotTheScriptsTime': ".NET's garbage collector; Rust has none",
+}
+
 wanted = collections.Counter()
 for line in (here / 'tests' / 'csharp-tests.txt').read_text(encoding='utf-8').splitlines():
     line = line.strip()
@@ -34,6 +39,8 @@ total = sum(wanted.values())
 passing = 0
 missing, short, failing = [], [], []
 for method, n in sorted(wanted.items()):
+    if method in only_csharp:
+        continue
     if method not in got:
         missing.append((method, n))
         continue
@@ -55,6 +62,8 @@ for method, ran, n in short:
     print(f'  fewer cases than C#: {method}: {ran} of {n}')
 for method, bad, ran in failing:
     print(f'  failing: {method}: {bad} of {ran}')
+for method, why in only_csharp.items():
+    print(f'  only C#: {method} ({why})')
 extra = sorted(set(got) - set(wanted))
 for method in extra:
     print(f'  recorded but not in the C# list: {method}')

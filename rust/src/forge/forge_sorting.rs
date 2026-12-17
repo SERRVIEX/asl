@@ -14,6 +14,7 @@ pub struct ForgeSorting;
 impl ForgeSorting {
     // SortItems: A whether the first C items of the array B were sorted, in their own order; false for items only a
     // script can order
+    #[inline(never)]
     pub unsafe fn sort_items(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let array = *f.offset((*ip).b as isize) as *mut u64;
         let count = *f.offset((*ip).c as isize) as i32;
@@ -44,6 +45,7 @@ impl ForgeSorting {
 
     // OrderOf: A where each item goes by its key (the double[] B), least first, or greatest first when C: the items'
     // indexes in order, in an int[]. Equal keys keep their order
+    #[inline(never)]
     pub unsafe fn order_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let array = *f.offset((*ip).b as isize) as *mut u64;
         let descending = *f.offset((*ip).c as isize) & 1 != 0;

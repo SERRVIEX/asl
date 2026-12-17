@@ -4,6 +4,10 @@
 /// The C# `delegate*<ForgeInstruction*, ulong*, ForgeInstruction*>`. Every Forge handler (ForgeOps,
 /// ForgeStringOps, ForgeLibrary...) has this type; a handler that may be absent is
 /// `Option<ForgeHandler>` (the same size: a null function pointer is `None`).
+///
+/// A handler is known by its address (what pairs with it, its ticking form, what compiled code writes for it), so each
+/// is `#[inline(never)]`: the compiler would otherwise give a small one an address in every part of the program
+/// that names it. What another handler runs as a step of its own is an `#[inline(always)]` body beside it.
 pub type ForgeHandler = unsafe fn(*mut ForgeInstruction, *mut u64) -> *mut ForgeInstruction;
 
 /// One lowered instruction: the code that runs it, where it goes next, and its operands.
@@ -43,9 +47,31 @@ pub struct ForgeInstruction {
 
     /// A switch's table (native memory, freed with the function), or null.
     pub table: *mut i64,
+
+    /// The other half of a real carried in the place of [`table`](ForgeInstruction::table), where a pointer is 32 bits.
+    #[cfg(target_pointer_width = "32")]
+    pub real_high: u32,
 }
 
 impl ForgeInstruction {
+    /// In the place of the table, a real the instruction carries: its bits.
+    #[inline(always)]
+    pub fn real(&self) -> u64 {
+        #[cfg(target_pointer_width = "32")]
+        return (self.real_high as u64) << 32 | self.table as usize as u64;
+        #[cfg(not(target_pointer_width = "32"))]
+        return self.table as u64;
+    }
+
+    /// Sets [`real`](ForgeInstruction::real).
+    pub fn set_real(&mut self, bits: u64) {
+        self.table = bits as usize as *mut i64;
+        #[cfg(target_pointer_width = "32")]
+        {
+            self.real_high = (bits >> 32) as u32;
+        }
+    }
+
     /// What a handler that only goes on ends with: the next instruction run at once, with no return to the loop between
     /// them. A jump of its own at the end of each handler is one the processor learns, where the loop's single one
     /// is shared by every instruction there is. The optimiser makes it a jump and no call; should it not, only
@@ -71,6 +97,8 @@ impl ForgeInstruction {
             c: 0,
             d: 0,
             table: std::ptr::null_mut(),
+            #[cfg(target_pointer_width = "32")]
+            real_high: 0,
         }
     }
 }

@@ -1,4 +1,4 @@
-# ASL
+# ASL 1.0
 
 ASL, the Advanced Scripting Language, is a statically typed scripting language. It compiles to Forge, a native engine with its
 own garbage collector, and generates no code at run time, so the same scripts run on a PC, on phones and in the browser.
@@ -8,6 +8,7 @@ Its standard library includes a UI library that follows React and React Native.
 |---|---|
 | The compiler: lexing, parsing, binding, bytecode | `Lexing/`, `Parsing/`, `Syntax/`, `Semantics/`, `Bytecode/` |
 | Forge, the runtime and its native library | `Forge/`, `Runtime/` |
+| Scripts compiled to C# for a build | `AOT/` |
 | Hosting: `ASLScript`, `ASLOptions`, approved domains | `Scripting/` |
 | The standard library, written in ASL and built into the assembly | `Library/System/` |
 | The language, in short | `ASL.md` |
@@ -29,5 +30,17 @@ the nearest `asl.json`. An `include` list adds shared modules, for example `{"in
 
 Any .NET program can host ASL by referencing `ASL.csproj`. For examples of compiling a script,
 calling a function, and binding a host API, see [Running and hosting](ASL.md#running-and-hosting).
+
+## Compiling scripts into an app
+
+A published app has the scripts it ships compiled into it: its project names them (`ASLShipped`) and imports
+`Build/ASL.AOT.targets`. What is loaded at run time, such as an addon, runs as bytecode on Forge, and both call each
+other. Every platform and processor .NET publishes for is supported, each publish with the code of its own alone;
+`ASLShippedCode` has one ship bytecode instead. `Docs/docs/22-hosting.md` says how; with the runner:
+
+```sh
+dotnet run -c Release --project Tools/asl-run -- file.asl --aot /tmp/Compiled.cs
+dotnet run -c Release --project Tools/asl-run -p:AOT=/tmp/Compiled.cs -- file.asl
+```
 
 MIT licensed: `../LICENSE.md`. The Rust implementation, its twin, is `../rust`.

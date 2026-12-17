@@ -392,7 +392,7 @@ impl<'a> ASLXBuilder<'a> {
         }
 
         match t.data() {
-            ASLTypeData::Aggregate { definition, type_arguments } => {
+            ASLTypeData::Aggregate { definition, type_arguments, .. } => {
                 self.sym(Some(Symbol::Type(definition.clone())));
                 for argument in type_arguments {
                     self.r#type(Some(argument));
@@ -753,7 +753,7 @@ impl<'a> ASLXBuilder<'a> {
 
     fn type_ref(&mut self, t: &ASLType) -> ASLXTypeRef {
         match t.data() {
-            ASLTypeData::Aggregate { definition, type_arguments } => ASLXTypeRef {
+            ASLTypeData::Aggregate { definition, type_arguments, .. } => ASLXTypeRef {
                 symbol: self.index(&Symbol::Type(definition.clone())),
                 types: type_arguments.iter().map(|a| self.type_index(a)).collect(),
                 ..ASLXTypeRef::new(ASLXTypeRef::AGGREGATE)

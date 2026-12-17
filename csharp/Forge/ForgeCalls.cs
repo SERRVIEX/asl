@@ -21,6 +21,12 @@ internal static unsafe class ForgeCalls
         using ForgeGate.Hold gate = ForgeGate.Enter();
         ulong* thrown = Run(callee, arguments, out result, outermost);
 
+        // A struct comes out as a copy of its own, which says what it is
+        if (callee->ReturnsStruct != 0 && thrown == null && result != 0)
+        {
+            result = (ulong)ForgeStructs.Boxed(ForgeStack.Calling, (ulong*)result, callee->ReturnsStruct);
+        }
+
         // The call is over: what it queued (a promise's reactions, an async function going on) runs
         // now, before the host hears back. What the call gave back is held while they run, since they
         // can collect.
@@ -120,16 +126,11 @@ internal static unsafe class ForgeCalls
         return (ulong*)f[1];
     }
 
-    // Forge's state after a stop: no frames, nothing held since the run began, no fault waiting, no host call open
+    // Forge's state after a stop: no frames, nothing held since the run began, no host call open
     private static void Abandon(ForgeContext* context, int kept)
     {
         context->Depth = 0;
         ForgeTemporaries.Truncate(kept);
         ForgeStack.Calling = null;
-        ForgeCompiled.FaultType = null;
-        ForgeCompiled.FaultMessage = null;
-        ForgeCompiled.PendingThrow = null;
-        ForgeCompiled.PendingArguments = null;
-        ForgeCompiled.Depth = 0;
     }
 }

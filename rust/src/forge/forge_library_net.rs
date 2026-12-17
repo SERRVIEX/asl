@@ -67,11 +67,13 @@ impl ForgeLibrary {
         }
     }
 
+    #[inline(never)]
     unsafe fn too_slow(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeExceptions::raise(ip, f, "System.TimeoutException", "the pattern took too long to match")
     }
 
     // How many groups a match has, the whole match included
+    #[inline(never)]
     unsafe fn regex_groups_in(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut fault = std::ptr::null_mut();
         match Self::pattern(ip, f, (*ip).b, &mut fault) {
@@ -80,6 +82,7 @@ impl ForgeLibrary {
         }
     }
 
+    #[inline(never)]
     unsafe fn regex_matches(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut fault = std::ptr::null_mut();
         let Some(regex) = Self::pattern(ip, f, (*ip).b, &mut fault) else {
@@ -144,6 +147,7 @@ impl ForgeLibrary {
     }
 
     // The first match at or after `from` (a code point), as spans; none for no match
+    #[inline(never)]
     unsafe fn regex_located(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut fault = std::ptr::null_mut();
         let Some(regex) = Self::pattern(ip, f, (*ip).b, &mut fault) else {
@@ -173,6 +177,7 @@ impl ForgeLibrary {
     }
 
     // Every match, one after the other, as spans; an empty match moves on by one
+    #[inline(never)]
     unsafe fn regex_located_all(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut fault = std::ptr::null_mut();
         let Some(regex) = Self::pattern(ip, f, (*ip).b, &mut fault) else {
@@ -195,6 +200,7 @@ impl ForgeLibrary {
     }
 
     // Every match replaced by the text as it is (no `$1`)
+    #[inline(never)]
     unsafe fn regex_replaced(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut fault = std::ptr::null_mut();
         let Some(regex) = Self::pattern(ip, f, (*ip).b, &mut fault) else {
@@ -227,6 +233,7 @@ impl ForgeLibrary {
     // `#` (never sent, whatever it looks like), the query after `?`, the path from the first `/`, a port after `:`
     // (0 to 65535; 443 for https, else 80, when none is written), an IPv6 host in its brackets. The scheme and the host
     // in lower case, as they compare
+    #[inline(never)]
     unsafe fn uri_parts(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut rest = to_host(ForgeStrings::span(Self::r#ref(f, (*ip).b)));
         let (mut scheme, mut host, mut path, mut query, mut fragment) =
@@ -287,6 +294,7 @@ impl ForgeLibrary {
     }
 
     // scheme://host[:port]path[?query][#fragment], the port left out when it is the scheme's own
+    #[inline(never)]
     unsafe fn uri_joined(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let parts = Self::r#ref(f, (*ip).b);
         if parts.is_null() {
@@ -323,6 +331,7 @@ impl ForgeLibrary {
     }
 
     // Percent-encoding of the UTF-8, the unreserved characters (letters, digits, - _ . ~) left as they are
+    #[inline(never)]
     unsafe fn uri_encode(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         if text.is_null() {
@@ -333,6 +342,7 @@ impl ForgeLibrary {
     }
 
     // `%xx` (UTF-8) and `+` (a space) undone
+    #[inline(never)]
     unsafe fn uri_decode(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         if text.is_null() {
@@ -343,6 +353,7 @@ impl ForgeLibrary {
     }
 
     // `a=1&b=2` as decoded names and values, one after the other; a pair with no `=` has an empty value
+    #[inline(never)]
     unsafe fn uri_query_pairs(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut pairs: Vec<Vec<u16>> = Vec::new();
         for pair in to_host(ForgeStrings::span(Self::r#ref(f, (*ip).b))).split('&') {

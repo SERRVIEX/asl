@@ -9,6 +9,7 @@ use crate::forge::forge_json_objects::ForgeJSONObjects;
 use crate::forge::forge_roots::ForgeReference;
 use crate::forge::forge_runtime::{ForgeCallee, ForgeStack};
 use crate::forge::forge_script::ForgeScript;
+use crate::forge::forge_structs::ForgeStructs;
 use crate::forge::forge_values::ForgeValues;
 use crate::forge::sweeper::Sweeper;
 use crate::runtime::foreign::HostObject;
@@ -86,12 +87,12 @@ impl ForgeInstance {
         None
     }
 
-    fn field(&self, member: &str) -> (i32, FieldSymbol) {
+    fn field(&self, member: &str) -> (Rc<RuntimeLayout>, usize, FieldSymbol) {
         // A disposed script's types have let go of their members: said as disposed before they are looked in
         self.block();
         if let Some(r#type) = self.reference.r#type() {
             if let Some(field) = <dyn ScriptContext>::field_of(Some(&r#type), member) {
-                return (RuntimeLayout::index_of(Some(&r#type), &field), field);
+                return (RuntimeLayout::of(&r#type), RuntimeLayout::index_of(Some(&r#type), &field) as usize, field);
             }
         }
 
@@ -113,8 +114,11 @@ impl ASLInstance for ForgeInstance {
                 }
             }
 
-            let (index, field) = self.field(member);
-            unsafe { ForgeValues::object_of(*self.block().add(1 + index as usize), Some(&field.r#type()), self.script.as_ref()) }
+            let (layout, index, field) = self.field(member);
+            unsafe {
+                let word = ForgeStructs::read_field(ForgeStack::calling(), self.block(), &layout, index);
+                ForgeValues::object_of(word, Some(&field.r#type()), self.script.as_ref())
+            }
         })
     }
 
@@ -128,10 +132,10 @@ impl ASLInstance for ForgeInstance {
                 }
             }
 
-            let (index, field) = self.field(member);
+            let (layout, index, field) = self.field(member);
             unsafe {
                 let word = ForgeValues::argument_of(ForgeStack::calling(), value.as_ref(), Some(&field.r#type()), member);
-                *self.block().add(1 + index as usize) = word;
+                ForgeStructs::write_field(ForgeStack::calling(), self.block(), &layout, index, word);
             }
         })
     }

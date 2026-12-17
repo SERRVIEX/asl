@@ -61,11 +61,13 @@ impl ForgeLibrary {
         )
     }
 
+    #[inline(never)]
     unsafe fn strings_is_empty(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         Self::answer_bool(ip, f, text.is_null() || *text.add(1) == 0)
     }
 
+    #[inline(never)]
     unsafe fn strings_repeat(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = ForgeStrings::span(Self::r#ref(f, (*ip).b));
         let times = Self::word(f, (*ip).c) as i64;
@@ -123,15 +125,18 @@ impl ForgeLibrary {
         Self::answer_text(ip, f, &made)
     }
 
+    #[inline(never)]
     unsafe fn strings_pad_left(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::padded(ip, f, true)
     }
 
+    #[inline(never)]
     unsafe fn strings_pad_right(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::padded(ip, f, false)
     }
 
     // The last place `part` starts, in code points, or -1 (an empty part is found at the end)
+    #[inline(never)]
     unsafe fn strings_last_index_of(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         let part = Self::r#ref(f, (*ip).c);
@@ -154,6 +159,7 @@ impl ForgeLibrary {
         Self::answer_long(ip, f, -1)
     }
 
+    #[inline(never)]
     unsafe fn strings_trim_start(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         if text.is_null() {
@@ -166,6 +172,7 @@ impl ForgeLibrary {
         Self::answer_text(ip, f, &trimmed)
     }
 
+    #[inline(never)]
     unsafe fn strings_trim_end(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         if text.is_null() {
@@ -179,6 +186,7 @@ impl ForgeLibrary {
     }
 
     // From `start` (from the end when negative), at most `count`, clamped rather than refused; in code points
+    #[inline(never)]
     unsafe fn strings_slice(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         if text.is_null() {
@@ -205,6 +213,7 @@ impl ForgeLibrary {
     }
 
     // Code point by code point, backwards
+    #[inline(never)]
     unsafe fn strings_reverse(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         if text.is_null() {
@@ -217,6 +226,7 @@ impl ForgeLibrary {
     }
 
     // The first code points that differ, as a difference; else the lengths'. Null sorts first
+    #[inline(never)]
     unsafe fn strings_compare(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let a = Self::r#ref(f, (*ip).b);
         let b = Self::r#ref(f, (*ip).c);
@@ -237,6 +247,7 @@ impl ForgeLibrary {
         Self::answer_long(ip, f, left.len() as i64 - right.len() as i64)
     }
 
+    #[inline(never)]
     unsafe fn strings_is_blank_text(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         for &unit in ForgeStrings::span(Self::r#ref(f, (*ip).b)) {
             if !Self::is_blank(unit) {
@@ -248,6 +259,7 @@ impl ForgeLibrary {
     }
 
     // Split on either line ending (a CRLF one ending); a trailing ending makes no last empty line
+    #[inline(never)]
     unsafe fn strings_lines(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = ForgeStrings::span(Self::r#ref(f, (*ip).b));
         let mut lines: Vec<Vec<u16>> = Vec::new();
@@ -280,6 +292,7 @@ impl ForgeLibrary {
     // it: 1.995 (a little above, as a double) is 2.00, 9.995 (a little below) 9.99, and an exact half away from zero
     // (0.125 is 0.13, 2.5 is 3). Any size; NaN and the infinities as they are
     // named; a negative zero is 0
+    #[inline(never)]
     unsafe fn numbers_fixed(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut value = Self::real(f, (*ip).b);
         let places = (Self::word(f, (*ip).c) as i64).clamp(0, 100) as usize;
@@ -389,6 +402,7 @@ impl ForgeLibrary {
     }
 
     // `bits`: 8, 32 or 64, the width the whole number must fit
+    #[inline(never)]
     unsafe fn numbers_is_whole(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut value = 0i64;
         let ok = Self::whole_of(Self::text_at(f, (*ip).b), &mut value)
@@ -400,17 +414,20 @@ impl ForgeLibrary {
         Self::answer_bool(ip, f, ok)
     }
 
+    #[inline(never)]
     unsafe fn numbers_whole(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut value = 0i64;
         Self::whole_of(Self::text_at(f, (*ip).b), &mut value);
         Self::answer_long(ip, f, value)
     }
 
+    #[inline(never)]
     unsafe fn numbers_is_real(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut value = 0.0;
         Self::answer_bool(ip, f, Self::real_of(Self::text_at(f, (*ip).b), &mut value))
     }
 
+    #[inline(never)]
     unsafe fn numbers_real(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut value = 0.0;
         Self::real_of(Self::text_at(f, (*ip).b), &mut value);
@@ -420,10 +437,12 @@ impl ForgeLibrary {
     // ---- Format -----------------------------------------------------------------------------------------
 
     // A number in a format string, the same on every machine; a format the host refuses is a fault
+    #[inline(never)]
     unsafe fn format_real(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::formatted(ip, f, Formattable::Real(Self::real(f, (*ip).b)))
     }
 
+    #[inline(never)]
     unsafe fn format_whole(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::formatted(ip, f, Formattable::Whole(Self::word(f, (*ip).b) as i64))
     }
@@ -443,6 +462,7 @@ impl ForgeLibrary {
     }
 
     // A width as `{x,8}` has it: positive pads on the left, negative on the right; a null is empty
+    #[inline(never)]
     unsafe fn format_aligned(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let text = Self::r#ref(f, (*ip).b);
         let width = Self::word(f, (*ip).c) as i64;
@@ -474,30 +494,37 @@ impl ForgeLibrary {
         char::from_u32(code).unwrap_or('\u{FFFD}')
     }
 
+    #[inline(never)]
     unsafe fn char_is_letter(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_bool(ip, f, Self::char_of(f, (*ip).b).is_alphabetic())
     }
 
+    #[inline(never)]
     unsafe fn char_is_white_space(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_bool(ip, f, Self::char_of(f, (*ip).b).is_whitespace())
     }
 
+    #[inline(never)]
     unsafe fn char_is_upper(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_bool(ip, f, Self::char_of(f, (*ip).b).is_uppercase())
     }
 
+    #[inline(never)]
     unsafe fn char_is_lower(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_bool(ip, f, Self::char_of(f, (*ip).b).is_lowercase())
     }
 
+    #[inline(never)]
     unsafe fn char_is_punctuation(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_bool(ip, f, is_punctuation(Self::char_of(f, (*ip).b)))
     }
 
+    #[inline(never)]
     unsafe fn char_to_upper(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::char_to(ip, f, true)
     }
 
+    #[inline(never)]
     unsafe fn char_to_lower(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::char_to(ip, f, false)
     }
@@ -676,7 +703,7 @@ fn fixed_parts(value: Formattable, places: usize, shift: i32) -> (bool, String, 
 
 /// `value.ToString(format, CultureInfo.GetCultureInfo("en-US"))` for a double or a long: the standard formats
 /// (C D E F G N P R X B, a precision after them) and the custom ones (`0 # . , % ‰ E+0 ; 'x' \x`). Err for a format
-/// .NET refuses.
+/// .NET refuses. `N` and `P` have three decimals unless told, as the C# `Numbers`.
 pub(crate) fn dotnet_format(value: Formattable, format: Option<&str>) -> Result<String, ()> {
     let format = format.unwrap_or("");
     if let Formattable::Real(real) = value {
@@ -751,12 +778,12 @@ pub(crate) fn dotnet_format(value: Formattable, format: Option<&str>) -> Result<
             Ok(sign(negative, body))
         }
         'N' => {
-            let (negative, integer, fraction) = fixed_parts(value, precision.unwrap_or(2), 0);
+            let (negative, integer, fraction) = fixed_parts(value, precision.unwrap_or(3), 0);
             let body = grouped(&integer) + &if fraction.is_empty() { String::new() } else { ".".to_string() + &fraction };
             Ok(sign(negative, body))
         }
         'P' => {
-            let (negative, integer, fraction) = fixed_parts(value, precision.unwrap_or(2), 2);
+            let (negative, integer, fraction) = fixed_parts(value, precision.unwrap_or(3), 2);
             let body = grouped(&integer) + &if fraction.is_empty() { String::new() } else { ".".to_string() + &fraction } + "%";
             Ok(sign(negative, body))
         }

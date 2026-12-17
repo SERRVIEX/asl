@@ -68,7 +68,7 @@ impl ForgeHandles {
 
         let handle = known.handle.clone();
         let layout = bridge::layout(&handle);
-        let made = owner.allocate((1 + layout.shapes().len() as i32) * 8) as *mut u64;
+        let made = owner.allocate(layout.size() * 8) as *mut u64;
         *made = Sweeper::IMMORTAL_BIT | Sweeper::header(Sweeper::KIND_OBJECT, owner.type_id(&handle) as u64);
         let units: Vec<char> = qualified_name.chars().collect();
         let mut prefix = 0usize;
@@ -93,6 +93,7 @@ impl ForgeHandles {
 
     // x.getType(): the handle of the object's class, of what a box holds (a number boxed where it went into an `any` is
     // tagged with its kind, not a class), "string" for text, "any" for anything else
+    #[inline(never)]
     pub unsafe fn of_object(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let block = *f.offset((*ip).b as isize) as *mut u64;
         let id: u32 = if block.is_null() { 0 } else { (*block & 0xFFFFFFFF) as u32 };
@@ -155,7 +156,7 @@ impl ForgeHandles {
         }
 
         let symbol = bridge::fields(&r#type).into_iter().find(|f| f.name() == field)?;
-        Some(ForgeStrings::text(*value.add(1 + bridge::field_index(&r#type, &symbol) as usize) as *mut u64))
+        Some(ForgeStrings::text(*value.add(bridge::field_word(&r#type, &symbol) as usize) as *mut u64))
     }
 
     // Its kind, as flags: a declared type's from its declaration, the primitives' and arrays' from their names
@@ -175,18 +176,18 @@ impl ForgeHandles {
     }
 
     unsafe fn flag(made: *mut u64, handle: &TypeSymbol, field: &str, value: bool) {
-        if let Some(index) = Self::field_index(handle, field) {
-            *made.add(1 + index) = value as u64;
+        if let Some(word) = Self::field_word(handle, field) {
+            *made.add(word) = value as u64;
         }
     }
 
-    fn field_index(handle: &TypeSymbol, field: &str) -> Option<usize> {
-        bridge::fields(handle).into_iter().find(|f| f.name() == field).map(|symbol| bridge::field_index(handle, &symbol) as usize)
+    fn field_word(handle: &TypeSymbol, field: &str) -> Option<usize> {
+        bridge::fields(handle).into_iter().find(|f| f.name() == field).map(|symbol| bridge::field_word(handle, &symbol) as usize)
     }
 
     unsafe fn write(made: *mut u64, module: &ForgeModule, handle: &TypeSymbol, field: &str, text: &str) {
-        if let Some(index) = Self::field_index(handle, field) {
-            *made.add(1 + index) = ForgeStrings::constant(module, text) as u64;
+        if let Some(word) = Self::field_word(handle, field) {
+            *made.add(word) = ForgeStrings::constant(module, text) as u64;
         }
     }
 }

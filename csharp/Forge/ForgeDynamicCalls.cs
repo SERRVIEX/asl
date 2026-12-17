@@ -2,6 +2,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace ASL.Forge;
 
@@ -21,9 +23,16 @@ internal static unsafe class ForgeDynamicCalls
     // conversion, default/rest binding, captures, and the receiver still come from the current call.
     private static readonly CallSite?[] Sites = new CallSite[256];
 
+    // The calls resolved last, by the instruction, what it was called on and what its arguments were: the entry to run.
+    // Only calls whose choice rests on those alone: a few arguments, none an array or a function
+    private const int HitCount = 512;
+    private const int HitArguments = 4;
+    private static readonly CallHit* Hits = (CallHit*)NativeMemory.AllocZeroed(HitCount, (nuint)sizeof(CallHit));
+
     /// <summary>Releases sites that belong to, or resolve functions through, a module being disposed.</summary>
     public static void Forget(int module)
     {
+        ForgetHits();
         for (int i = 0; i < Sites.Length; i++)
         {
             if (Sites[i] is not { } site) continue;
@@ -32,7 +41,13 @@ internal static unsafe class ForgeDynamicCalls
     }
 
     /// <summary>Forgets shapes before a disposed script's runtime type numbers can be reused.</summary>
-    internal static void ForgetTypes() => Array.Clear(Sites);
+    internal static void ForgetTypes()
+    {
+        ForgetHits();
+        Array.Clear(Sites);
+    }
+
+    private static void ForgetHits() => new Span<CallHit>(Hits, HitCount).Clear();
 
     // DynamicCall: A the answer, B the value, C the arguments (an any[]); the name the instruction's
     public static ForgeInstruction* Call(ForgeInstruction* ip, ulong* f)
@@ -40,12 +55,82 @@ internal static unsafe class ForgeDynamicCalls
         var target = (ulong*)f[ip->B];
         var given = (ulong*)f[ip->C];
         if (given != null && !ForgeDynamic.IsList(given)) return ForgeDynamic.NotAList(ip, f);
+        if (target != null && Sweeper.KindOf(*target) == Sweeper.KindObject)
+        {
+            // Fields given to the object since could be what is called: those are looked for first
+            if ((*target & Sweeper.PropertiesBit) == 0)
+            {
+                ulong receiver = *target & ForgeDynamic.ReceiverBits;
+                CallHit* hit = HitOf(ip, receiver, given);
+                if (hit != null) return Run(ip, f, hit->Callee, (ulong)target, given);
+                return CallNamed(ip, f, target, given, ForgeExceptions.NameOf((int)(nint)ip->Table), receiver);
+            }
+        }
+
         return CallNamed(ip, f, target, given, ForgeExceptions.NameOf((int)(nint)ip->Table));
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static CallHit* HitOf(ForgeInstruction* ip, ulong receiver, ulong* given)
+    {
+        CallHit* hit = Hits + ForgeDynamic.HitAt(ip, receiver);
+        if (hit->Address != ip || hit->Receiver != receiver) return null;
+        int count = given == null ? 0 : (int)given[1];
+        if (hit->Count != count) return null;
+        for (int i = 0; i < count; i++)
+            if (hit->Arguments[i] != FastShape((ulong*)given[2 + i])) return null;
+        return hit;
+    }
+
+    // Remembers what an instruction's call came to, when its receiver and arguments' shapes are all it rests on
+    private static void Remember(ForgeInstruction* ip, ulong receiver, ulong* given, ForgeCallee* callee)
+    {
+        int count = given == null ? 0 : (int)given[1];
+        if (count > HitArguments) return;
+        CallHit hit = default;
+        hit.Address = ip;
+        hit.Receiver = receiver;
+        hit.Callee = callee;
+        hit.Count = count;
+        for (int i = 0; i < count; i++)
+        {
+            hit.Arguments[i] = FastShape((ulong*)given[2 + i]);
+            if (hit.Arguments[i] == Unknown) return;
+        }
+
+        Hits[ForgeDynamic.HitAt(ip, receiver)] = hit;
+    }
+
+    // Tells a function's callee from an object's kind and class
+    private const ulong FunctionBit = 1UL << 63;
+
+    private const ulong Unknown = ulong.MaxValue;
+
+    // What an overload is chosen by, in a word (what ShapeOf tells apart); Unknown for an array or a function
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong FastShape(ulong* value)
+    {
+        if (value == null) return 0;
+        ulong header = *value & ForgeDynamic.ReceiverBits;
+        switch (header >> 32)
+        {
+            case Sweeper.KindBox:
+                return (uint)header == LongTag && (long)value[1] == (int)(long)value[1] ? header | Sweeper.MarkBit : header;
+            case Sweeper.KindObject or Sweeper.KindForeign:
+                return header;
+            case Sweeper.KindString:
+                return Sweeper.KindString << 32;
+            default:
+                return Unknown;
+        }
+    }
+
+    private static readonly uint LongTag = (uint)ForgeCasts.Tag(BytecodeTypeKind.I64);
+
     /// <summary>Calls a value's method by its name, its arguments an <c>any[]</c> (or null for none): what a call on an
     /// <c>any</c> does, and reflection's <c>invoke</c>. The answer goes to A.</summary>
-    public static ForgeInstruction* CallNamed(ForgeInstruction* ip, ulong* f, ulong* target, ulong* given, string name)
+    /// <remarks>With its receiver's bits, the name is the instruction's own, and what is found is remembered for it.</remarks>
+    public static ForgeInstruction* CallNamed(ForgeInstruction* ip, ulong* f, ulong* target, ulong* given, string name, ulong receiver = 0)
     {
         if (target == null)
         {
@@ -79,6 +164,7 @@ internal static unsafe class ForgeDynamicCalls
                 return ForgeExceptions.Raise(ip, f, "System.NotSupportedException", $"'{name}' cannot run: {reason}");
             }
 
+            if (receiver != 0) Remember(ip, receiver, given, callee);
             return Run(ip, f, callee, (ulong)target, given);
         }
 
@@ -249,6 +335,13 @@ internal static unsafe class ForgeDynamicCalls
 
     private static ForgeInstruction* Invoke(ForgeInstruction* ip, ulong* f, ulong* made, ulong* given, string name)
     {
+        if (made != null && Sweeper.KindOf(*made) == Sweeper.KindDelegate)
+        {
+            CallHit* hit = HitOf(ip, made[2] | FunctionBit, given);
+            if (hit != null) return Run(ip, f, hit->Callee, made[1], given);
+        }
+
+        ulong* held = made;
         made = FunctionValue(made);
         if (made == null)
         {
@@ -271,9 +364,9 @@ internal static unsafe class ForgeDynamicCalls
         BytecodeFunction? entry = function.Symbol is { } symbol
             ? Resolved(ip, f, module, Selection.Function, null, name, symbol, given) : null;
         ForgeCallee* adapted = entry is null ? null : module.Prepare(entry, out _);
-        return adapted == null
-            ? ForgeExceptions.Raise(ip, f, "System.NotSupportedException", $"'{name}' has no dynamic entry")
-            : Run(ip, f, adapted, made[1], given);
+        if (adapted == null) return ForgeExceptions.Raise(ip, f, "System.NotSupportedException", $"'{name}' has no dynamic entry");
+        if (held == made) Remember(ip, made[2] | FunctionBit, given, adapted);
+        return Run(ip, f, adapted, made[1], given);
     }
 
     private static BytecodeFunction? MethodOf(ForgeModule owner, ulong* target, string name, ulong* given)
@@ -384,25 +477,32 @@ internal static unsafe class ForgeDynamicCalls
             given = Sweeper.Allocate(f, 2, Sweeper.Header(Sweeper.KindArray, ForgeArrays.Info(TypeKind.Any)));
             given[1] = 0;
         }
-        ForgeTemporaries.Hold(given);
-        ForgeTemporaries.Hold((ulong*)first);
-        ulong* outer = ForgeStack.Calling;
-        ForgeStack.Calling = f;
-        ulong* thrown;
-        ulong result;
-        try
+
+        // A frame right after the caller's, as any call from a script: it holds the receiver and the arguments
+        var caller = (ForgeCallee*)f[ForgeStack.CalleeWord];
+        var context = (ForgeContext*)f[ForgeStack.ContextWord];
+        ulong* g = f + caller->FrameWords;
+        if (g + callee->FrameWords > context->End) return TooDeep(ip, f);
+        int depth = ++context->Depth;
+        if (depth > ForgeStack.MostDepth || (depth & 31) == 0 && !RuntimeHelpers.TryEnsureSufficientExecutionStack())
         {
-            thrown = ForgeCalls.Invoke(callee, [first, (ulong)given], out result);
+            context->Depth--;
+            return TooDeep(ip, f);
         }
-        finally
-        {
-            ForgeStack.Calling = outer;
-            ForgeTemporaries.Release(2);
-        }
-        if (thrown != null) return ForgeExceptions.Throw(ip, f, thrown);
-        f[ip->A] = result;
+
+        ForgeStack.Enter(callee, g);
+        g[ForgeStack.ContextWord] = (ulong)context;
+        g[ForgeStack.FirstParameter] = first;
+        g[ForgeStack.FirstParameter + 1] = (ulong)given;
+        ForgeStack.Run(callee, g);
+        context->Depth--;
+        if (g[1] != 0) return ForgeExceptions.Throw(ip, f, (ulong*)g[1]);
+        f[ip->A] = g[0];
         return ip + 1;
     }
+
+    private static ForgeInstruction* TooDeep(ForgeInstruction* ip, ulong* f)
+        => ForgeExceptions.Raise(ip, f, "System.StackOverflowException", "calls nested too deep");
 
     private enum Selection { Method, Function, Array, Type }
 
@@ -410,6 +510,17 @@ internal static unsafe class ForgeDynamicCalls
 
     private readonly record struct CallEntry(ForgeModule? Module, ScriptContext? Context, Selection Selection,
         string? Name, MethodSymbol? Function, ValueShape Receiver, ValueShape[]? Arguments, BytecodeFunction? Result);
+
+    private struct CallHit
+    {
+        public ForgeInstruction* Address;
+
+        // An object's kind and class, or the function's callee
+        public ulong Receiver;
+        public ForgeCallee* Callee;
+        public int Count;
+        public fixed ulong Arguments[HitArguments];
+    }
 
     private sealed class CallSite
     {

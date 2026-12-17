@@ -35,13 +35,13 @@ impl Shape {
         let mut fields = HashMap::new();
         let mut elements = HashMap::new();
         for (field, index) in layout.indices() {
-            fields.insert(field.name().to_string(), 1 + *index as usize);
+            fields.insert(field.name().to_string(), layout.words()[*index as usize] as usize);
             if let Some(array) = field.r#type().as_array() {
                 elements.insert(field.name().to_string(), array.element());
             }
         }
 
-        Shape { fields, elements, words: layout.shapes().len() as i64, r#type }
+        Shape { fields, elements, words: layout.size() as i64 - 1, r#type }
     }
 
     /// The word a field is at in an object (its header the first).

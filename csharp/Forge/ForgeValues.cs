@@ -90,7 +90,7 @@ internal static unsafe class ForgeValues
                 return reference.Block;
 
             case ScriptArray array:
-                return MadeArray(f, array);
+                return MadeArray(f, array, (type as ArrayType)?.Element);
 
             case ScriptInstance { Type: { } instanceType } instance:
                 return CopyIn(f, instance, instanceType);
@@ -155,9 +155,11 @@ internal static unsafe class ForgeValues
     {
         if (type is null || value is null || value is Value or ForgeInstance)
         {
-            return value is null && type is { IsValueType: true } and not NullableType
-                ? throw Mismatch(value, type, name)
-                : WordOf(f, value, type);
+            if (value is null && type is { IsValueType: true } and not NullableType) throw Mismatch(value, type, name);
+            ulong word = WordOf(f, value, type);
+
+            // A struct's words are read as its class says: nothing else may be given for one
+            return Layout.StructOf(type) is { } given && !IsOf((ulong*)word, given) ? throw Mismatch(value, type!, name) : word;
         }
 
         switch (type.Kind)
@@ -313,6 +315,11 @@ internal static unsafe class ForgeValues
         };
     }
 
+    /// <summary>Whether a block is an object of exactly this class (a struct made from a generic one, of that generic).</summary>
+    internal static bool IsOf(ulong* block, TypeSymbol type)
+        => block != null && Sweeper.KindOf(*block) == Sweeper.KindObject && (int)(uint)*block is var id && id > 0
+            && ForgeTypes.TypeOf(id) is var made && (ReferenceEquals(made, type) || ReferenceEquals(made.InstantiatedFrom, type));
+
     // An array item checked as its element, in the host type the made array keeps it as
     private static object? Element(object? item, ASLType element, string name)
     {
@@ -398,6 +405,20 @@ internal static unsafe class ForgeValues
         }
 
         int length = (int)block[1];
+        if ((*block & Sweeper.ArrayOfStructs) != 0)
+        {
+            // Each a copy of its own, the array held by the host's call meanwhile
+            ForgeTemporaries.Hold(block);
+            var structs = new object?[length];
+            for (int i = 0; i < length; i++)
+            {
+                structs[i] = ObjectOfReference(ForgeStructs.ReadElement(ForgeStack.Calling, block, i), script);
+            }
+
+            ForgeTemporaries.Release(1);
+            return structs;
+        }
+
         int size = (int)(*block & 0xFF);
         bool references = (*block & Sweeper.ArrayOfReferences) != 0;
         if (references)
@@ -480,7 +501,7 @@ internal static unsafe class ForgeValues
         TypeSymbol? structElement = references ? Layout.StructOf(actual) : null;
         ulong* made = structElement is null
             ? Sweeper.Allocate(f, 2 + (((array.Length * (long)size) + 7) / 8), Sweeper.Header(Sweeper.KindArray, info))
-            : ForgeStructs.MakeArray(f, array.Length, info, structElement);
+            : ForgeStructs.MakeArray(f, array.Length, info, ForgeTypes.Id(structElement));
         made[1] = (ulong)array.Length;
         byte* data = (byte*)(made + 2);
         if (!references)
@@ -514,13 +535,19 @@ internal static unsafe class ForgeValues
         for (int i = 0; i < array.Length; i++)
         {
             ulong word = WordOf(f, array.GetValue(i), element);
-            if (structElement is not null && word != 0)
-            {
-                ForgeStructs.CopyDeep((ulong*)made[2 + i], (ulong*)word);
-            }
-            else if (structElement is null)
+            if (structElement is null)
             {
                 made[2 + i] = word;
+            }
+            else if (word != 0)
+            {
+                if (!IsOf((ulong*)word, structElement))
+                {
+                    ForgeTemporaries.Release(1);
+                    throw Mismatch(array.GetValue(i), actual, $"[{i}]");
+                }
+
+                ForgeStructs.WriteElement(f, made, i, (ulong*)word);
             }
         }
 
@@ -533,6 +560,19 @@ internal static unsafe class ForgeValues
     {
         value = Value.Null;
         int length = (int)block[1];
+        if ((*block & Sweeper.ArrayOfStructs) != 0)
+        {
+            TypeSymbol held = ForgeTypes.TypeOf(ForgeArrays.StructOf(*block));
+            var structs = new ScriptArray(length, FieldShape.Full);
+            for (int i = 0; i < length; i++)
+            {
+                structs.Write(i, Value.Ref(CopyOut(ForgeArrays.Place(block, i), held, owner)));
+            }
+
+            value = Value.Ref(structs);
+            return true;
+        }
+
         bool references = (*block & Sweeper.ArrayOfReferences) != 0;
         int size = (int)(*block & 0xFF);
         var array = new ScriptArray(length, references ? FieldShape.Full : new FieldShape(size, false) { IsNumber = true });
@@ -563,9 +603,23 @@ internal static unsafe class ForgeValues
         return true;
     }
 
-    // A host function's array as a Forge array
-    private static ulong* MadeArray(ulong* f, ScriptArray array)
+    // A host function's array as a Forge array, of structs when it is declared to give those
+    private static ulong* MadeArray(ulong* f, ScriptArray array, ASLType? declared)
     {
+        if (Layout.StructOf(declared) is { } held)
+        {
+            ulong* structs = ForgeStructs.MakeArray(f, array.Length, ForgeArrays.Info(declared!), ForgeTypes.Id(held));
+            ForgeTemporaries.Hold(structs);
+            for (int i = 0; i < array.Length; i++)
+            {
+                ulong* one = Made(f, array.Read(i));
+                if (IsOf(one, held)) ForgeStructs.WriteElement(f, structs, i, one);
+            }
+
+            ForgeTemporaries.Release(1);
+            return structs;
+        }
+
         bool references = array.HoldsReferences;
         int size = references ? 8 : array.Shape.Width;
         ulong info = ForgeArrays.Info(references ? TypeKind.Any : size == 1 ? TypeKind.Byte : size == 4 ? TypeKind.Int : TypeKind.Long);
@@ -597,19 +651,22 @@ internal static unsafe class ForgeValues
         for (int i = 0; i < array.Length; i++)
         {
             Value element = array.Read(i);
-            ulong* held = Made(f, element);
-            if (held == null && !element.IsNull)
+            ulong* item = Made(f, element);
+            if (item == null && !element.IsNull)
             {
                 ForgeTemporaries.Release(1);
                 return null;
             }
 
-            made[2 + i] = (ulong)held;
+            made[2 + i] = (ulong)item;
         }
 
         ForgeTemporaries.Release(1);
         return made;
     }
+
+    /// <summary>A struct as a host function's value: a copy.</summary>
+    internal static Value StructOf(ulong* block, TypeSymbol type, int owner) => Value.Ref(CopyOut(block, type, owner));
 
     // A struct copied out to the host: its fields, a nested struct copied with it
     private static ScriptInstance CopyOut(ulong* block, TypeSymbol type, int owner)
@@ -618,7 +675,13 @@ internal static unsafe class ForgeValues
         var instance = new ScriptInstance(type, layout.Shapes);
         for (int i = 0; i < layout.Shapes.Length; i++)
         {
-            ulong word = block[1 + i];
+            if (layout.Inline[i])
+            {
+                instance.Write(i, Value.Ref(CopyOut(ForgeCells.Inside(block, layout.Places[i]), layout.StructFields[i]!, owner)));
+                continue;
+            }
+
+            ulong word = ForgeCells.Read(block, layout.Places[i]);
             if (layout.References[i] || layout.StructFields[i] is not null)
             {
                 TryValue((ulong*)word, out Value field, owner);
@@ -650,15 +713,18 @@ internal static unsafe class ForgeValues
         for (int i = 0; i < layout.Shapes.Length && i < instance.FieldCount; i++)
         {
             Value field = instance.Read(i);
-            if (layout.StructFields[i] is { } nested && field.Object is ScriptInstance child)
+            int place = layout.Places[i];
+            if (layout.StructFields[i] is { } nested)
             {
-                CopyInFields(f, (ulong*)made[1 + i], child, nested);
+                if (field.Object is ScriptInstance child)
+                {
+                    CopyInFields(f, layout.Inline[i] ? ForgeCells.Inside(made, place) : (ulong*)ForgeCells.Read(made, place), child, nested);
+                }
+
                 continue;
             }
 
-            made[1 + i] = layout.References[i] || layout.StructFields[i] is not null
-                ? (ulong)Made(f, field)
-                : (ulong)field.Bits;
+            ForgeCells.Write(made, place, layout.References[i] ? (ulong)Made(f, field) : (ulong)field.Bits);
         }
     }
 }

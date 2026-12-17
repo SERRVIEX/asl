@@ -1,0 +1,14 @@
+climb 56 1 56 2
+chain 20 210 972
+null NullReferenceException: 'next' was read through a null
+count 2 3
+past OutOfRangeException: index 4 is outside an array of 4
+thrown Exception: at the end
+mended 307 3
+deep StackOverflowException: calls nested too deep
+after 5051
+even true false false
+clamp 2400 1.5 3.0 0.3125
+weights 7 42 30
+pick none one+two+two 21 10 2
+zero DivideByZeroException: divided by zero

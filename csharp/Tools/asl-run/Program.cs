@@ -10,6 +10,8 @@
 //   asl-run <example> --list   the Forge instructions each of its functions was lowered to
 //   asl-run --cover            every function of every example lowered (none run): what cannot be
 //   asl-run <example> -d       its bytecode
+//   asl-run [programs as above] --aot Compiled.cs   their functions as C# (class ASLCompiled), not run; build that into this
+//                              tool with `dotnet build Tools/asl-run -c Release -p:AOT=/path/Compiled.cs` and they run compiled
 //   --collect-often            collects every 64 KB allocated: what a missed reference breaks, sooner
 //
 // One process for all of them; each program gets its own compilation, the standard library included.
@@ -31,6 +33,8 @@ string corpus = Path.Combine(root, "Tests", "corpus");
 string goldens = Path.Combine(root, "Tests", "golden");
 
 string? only = null;
+string? aot = null;
+var compiled = new List<ASLScript>();
 int repeats = 1;
 bool bench = false;
 bool dump = false;
@@ -54,6 +58,7 @@ for (int i = 0; i < args.Length; i++)
         case "--with": with.Add(args[++i]); break;
         case "--list": list = true; break;
         case "--cover": cover = true; break;
+        case "--aot": aot = args[++i]; break;
         case "--collect-often": ASL.Forge.Sweeper.ForcedThreshold = 64 << 10; break;
         default: only = args[i]; break;
     }
@@ -142,6 +147,12 @@ foreach (string program in programs)
         }
 
         failed++;
+        continue;
+    }
+
+    if (aot is not null)
+    {
+        compiled.Add(script);
         continue;
     }
 
@@ -243,11 +254,19 @@ foreach (string program in programs)
     }
 }
 
+if (aot is not null)
+{
+    File.WriteAllText(aot, ASL.AOT.ForgeAOT.Generate(compiled, "ASLCompiled"));
+    Console.WriteLine($"{aot}: {compiled.Count} programs");
+    return failed == 0 ? 0 : 1;
+}
+
 if (!plain && !check)
 {
     using Process self = Process.GetCurrentProcess();
     Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
         $"{programs.Count - failed}/{programs.Count} in {whole.ElapsedMilliseconds:N0}ms, {GC.GetTotalAllocatedBytes() >> 20}MB allocated, {self.PeakWorkingSet64 >> 20}MB resident, Forge heap {ForgeStats.AllocatedBytes >> 20}MB allocated"));
+    if (ForgeCompiled.Registered > 0) Console.WriteLine($"functions: {ForgeCompiled.Attached} compiled, {ForgeCompiled.Interpreted} interpreted");
 }
 
 return failed == 0 ? 0 : 1;
@@ -282,7 +301,6 @@ static void FirstDifference(string expected, string got)
     Console.WriteLine($"    line {at + 1}: got      {(at < have.Length ? have[at] : "(end)")}");
 }
 
-// Every example and benchmark written out as host code through Forge, one file each, and the class that picks one by name
 // The host side of the guide's extern example (Example.NativeBuffer): buffers of longs, by handle
 static void BindDemoHost(ASLScript script)
 {

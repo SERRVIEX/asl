@@ -49,6 +49,7 @@ impl IBulkFill for u64 {
 impl ForgeBulk {
     // CopyItems: A whether the first D items of the array B were copied into the array C. False for structs, each copied
     // as its own, and for arrays too short or of two kinds: the library's loop says what is wrong with them
+    #[inline(never)]
     pub unsafe fn copy_items(ip: *mut ForgeInstruction, frame: *mut u64) -> *mut ForgeInstruction {
         let from = w!(frame, (*ip).b) as *mut u64;
         let into = w!(frame, (*ip).c) as *mut u64;
@@ -81,6 +82,7 @@ impl ForgeBulk {
     // The standard library's fill loop has no callbacks or allocations. The slice fill lets the
     // compiler use its vectorized memory operation without generating any ASL machine code.
     // Work is charged in bounded chunks, so large arrays cannot hide cancellation or a deadline.
+    #[inline(never)]
     pub unsafe fn fill<T: IBulkFill>(ip: *mut ForgeInstruction, frame: *mut u64) -> *mut ForgeInstruction {
         let array = w!(frame, (*ip).b) as *mut u64;
         if array.is_null() {
@@ -111,6 +113,7 @@ impl ForgeBulk {
     // Only the primitive specializations of the library methods reach these handlers. Their
     // reference and struct versions keep the ordinary loops and their element-copy semantics.
     // Table carries the array's declared element metadata as immediate bits, not a table address.
+    #[inline(never)]
     pub unsafe fn slice<TCopy: IBulkCopy>(ip: *mut ForgeInstruction, frame: *mut u64) -> *mut ForgeInstruction {
         ForgeLimits::tick(frame);
         let array = w!(frame, (*ip).b) as *mut u64;
@@ -161,6 +164,7 @@ impl ForgeBulk {
         ForgeInstruction::next(ip.add(1), frame)
     }
 
+    #[inline(never)]
     pub unsafe fn concat<TCopy: IBulkCopy>(ip: *mut ForgeInstruction, frame: *mut u64) -> *mut ForgeInstruction {
         ForgeLimits::tick(frame);
         let array = w!(frame, (*ip).b) as *mut u64;

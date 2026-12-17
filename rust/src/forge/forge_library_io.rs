@@ -67,6 +67,7 @@ impl ForgeLibrary {
     }
 
     // The right one when it is absolute or the left is empty, else the two with one separator between
+    #[inline(never)]
     unsafe fn path_join(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let (left, right) = (Self::path_of(f, (*ip).b), Self::path_of(f, (*ip).c));
         if left.is_empty() || Self::is_absolute(&right) {
@@ -82,16 +83,19 @@ impl ForgeLibrary {
     }
 
     // From the root, or from a Windows drive (a letter, a colon, a slash)
+    #[inline(never)]
     unsafe fn path_is_absolute(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::answer_bool(ip, f, Self::is_absolute(&Self::path_of(f, (*ip).b)))
     }
 
     // Everything after the last separator
+    #[inline(never)]
     unsafe fn path_file_name(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let path = Self::path_of(f, (*ip).b);
         Self::answer_str(ip, f, Self::file_name(&path))
     }
 
+    #[inline(never)]
     unsafe fn path_extension(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let path = Self::path_of(f, (*ip).b);
         Self::answer_str(ip, f, Self::extension(&path))
@@ -99,6 +103,7 @@ impl ForgeLibrary {
 
     // The path with its extension taken off, where it is: `a/b.tar.gz` is `a/b.tar` (`Path.fileName` first for the name
     // alone)
+    #[inline(never)]
     unsafe fn path_without_extension(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let path = Self::path_of(f, (*ip).b);
         let length = path.len() - Self::extension(&path).len();
@@ -106,6 +111,7 @@ impl ForgeLibrary {
     }
 
     // Everything before the last separator: "" with none, "/" for one at the start
+    #[inline(never)]
     unsafe fn path_directory(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let path = Self::path_of(f, (*ip).b);
         match Self::last_separator(&path) {
@@ -117,6 +123,7 @@ impl ForgeLibrary {
 
     // `a/./b/../c` is `a/c`: text only, never the disk. A `..` above the root has nowhere to go; one above a relative
     // path is kept, being part of the answer
+    #[inline(never)]
     unsafe fn path_normalise(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         if Self::r#ref(f, (*ip).b).is_null() {
             return Self::answer_str(ip, f, "");

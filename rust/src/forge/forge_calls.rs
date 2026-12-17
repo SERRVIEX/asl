@@ -6,13 +6,13 @@
 
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
-use crate::forge::forge_compiled::ForgeCompiled;
 use crate::forge::forge_event_loop::ForgeEventLoop;
 use crate::forge::forge_exceptions::ForgeExceptions;
 use crate::forge::forge_gate::ForgeGate;
 use crate::forge::forge_limits::ForgeLimits;
 use crate::forge::forge_runtime::{ForgeCallee, ForgeContext, ForgeStack};
 use crate::forge::forge_strings::ForgeTemporaries;
+use crate::forge::forge_structs::ForgeStructs;
 use crate::scripting::asl_exception::{ASLException, ASLExceptionUnwinding, ASLLimitException};
 
 /// Calls into Forge from the host: from a host program, or from a host function a script called.
@@ -32,6 +32,13 @@ impl ForgeCalls {
         let outermost = ForgeStack::calling().is_null();
         let _gate = ForgeGate::enter();
         let thrown = unsafe { Self::run(callee, arguments, result, outermost) };
+
+        // A struct comes out as a copy of its own, which says what it is
+        unsafe {
+            if (*callee).returns_struct != 0 && thrown.is_null() && *result != 0 {
+                *result = ForgeStructs::boxed(ForgeStack::calling(), *result as *mut u64, (*callee).returns_struct) as u64;
+            }
+        }
 
         // The call is over: what it queued (a promise's reactions, an async function going on) runs
         // now, before the host hears back. What the call gave back is held while they run, since they
@@ -141,16 +148,10 @@ impl ForgeCalls {
         *f.add(1) as *mut u64
     }
 
-    // Forge's state after a stop: no frames, nothing held since the run began, no fault waiting, no host call open
+    // Forge's state after a stop: no frames, nothing held since the run began, no host call open
     unsafe fn abandon(context: *mut ForgeContext, kept: usize) {
         (*context).depth = 0;
         ForgeTemporaries::truncate(kept);
         ForgeStack::set_calling(std::ptr::null_mut());
-        let state = ForgeCompiled::state();
-        (*state).fault_type = None;
-        (*state).fault_message = None;
-        (*state).pending_throw = std::ptr::null_mut();
-        (*state).pending_arguments = None;
-        (*state).depth = 0;
     }
 }

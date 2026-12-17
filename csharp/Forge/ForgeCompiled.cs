@@ -1,334 +1,413 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 
 namespace ASL.Forge;
 
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
-using ASL.Bytecode;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 
-/// <summary>What host code compiled ahead of time from a Forge script calls into, and how it is attached.</summary>
+/// <summary>Two words of a struct, copied as one.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+[StructLayout(LayoutKind.Sequential)]
+public struct ForgePair
+{
+    /// <summary>The first.</summary>
+    public long First;
+
+    /// <summary>The one after it.</summary>
+    public long Second;
+}
+
+/// <summary>Functions compiled ahead of time into the host program, and what their code calls into.</summary>
 /// <remarks>
 /// <para>
-/// The host code a build generates (<c>ASLScript.AOT</c>) is Forge's own lowered code written out: each function one
-/// method, a branch a <c>goto</c>, arithmetic, compares, array and field reads and writes, calls between
-/// compiled functions as plain host code, with the operands as constants. What it does not write out — strings,
-/// objects by name, exceptions, casts, tasks, the host — it runs with the very handler Forge would, on the same heap,
-/// so a compiled script and a lowered one cannot disagree.
+/// A build writes Forge's lowering of the scripts it ships out as host code (<see cref="ASL.AOT.ForgeAOT"/>): a method a
+/// function, its frame, heap and calls exactly Forge's. Each is registered under the hash of the lowering it was written
+/// from. Whatever script Forge lowers afterwards (the shipped ones, an addon that arrived at run time), a function whose
+/// hash is registered runs the compiled method and any other runs its instructions; both call each other the same way.
 /// </para>
 /// <para>
-/// Compiled functions are attached to a script that was compiled from the same source
-/// (<see cref="AttachAll"/>): Forge lowers it as it always does, the lowering is checked against the one the
-/// that code was written from, and from then on every call to it runs that code. A function that no longer matches
-/// is left to Forge.
+/// What the code does not write out itself it runs with the instruction's own handler, so a compiled
+/// function and an interpreted one cannot disagree.
+/// </para>
+/// <para>
+/// A function is written twice: its code, whose arguments and result are passed as any host method's are, and an entry
+/// that takes them from a frame, for the interpreter and the host. Compiled code calls the first
+/// (<see cref="ForgeCallee.Direct"/>). One that no collection can find anything in (it allocates nothing, and holds no
+/// reference while it calls) keeps nothing in Forge's frame, which is then made only when it faults (<see cref="Frame"/>).
 /// </para>
 /// </remarks>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static unsafe class ForgeCompiled
 {
-    // What FaultType says while a throw waits to be made
-    private const string Pending = "\u0001pending throw";
+    private static readonly Dictionary<UInt128, (nint Entry, nint Direct)> Bodies = [];
 
-    /// <summary>The fault a frameless function met, waiting for the first caller with a frame to raise
-    /// it (its class); null when there is none.</summary>
-    public static string? FaultType;
+    // What a lowering says, gathered to be hashed at once
+    [ThreadStatic]
+    private static List<long>? _said;
 
-    /// <summary>The waiting fault's message.</summary>
-    public static string? FaultMessage;
-
-    /// <summary>A function that only throws, reached by a frameless function: what the first caller with a
-    /// frame runs (in a frame of its own) to get the exception it throws. Null when there is none.</summary>
-    public static void* PendingThrow;
-
-    /// <summary>The words <see cref="PendingThrow"/> is called with.</summary>
-    public static ulong[]? PendingArguments;
-
-    /// <summary>How deep recursive frameless functions are, for the same limit Forge keeps.</summary>
-    public static int Depth;
-
-    /// <summary>The size of one instruction, for the generated code's arithmetic on them.</summary>
-    public static int InstructionSize => sizeof(ForgeInstruction);
-
-    /// <summary>Attaches a script's compiled functions, all of them or none.</summary>
-    /// <param name="script">The script, made by <c>ASLScript.Forge</c> from the source that code was generated from.</param>
-    /// <param name="functions">Each function's place in the script's bytecode.</param>
-    /// <param name="fingerprints">The lowering each was written from.</param>
-    /// <param name="bodies">The compiled functions.</param>
-    /// <returns>Whether they were attached: false, and nothing attached, when any one no longer matches
-    /// (compiled functions call each other directly, so one stale one would be wrong for all).</returns>
-    public static bool AttachAll(ASLScript script, int[] functions, ulong[] fingerprints, nint[] bodies)
+    /// <summary>How many compiled functions the program has.</summary>
+    public static int Registered
     {
-        ArgumentNullException.ThrowIfNull(functions);
-        ArgumentNullException.ThrowIfNull(fingerprints);
-        ArgumentNullException.ThrowIfNull(bodies);
-        if (script is not ForgeScript forge || functions.Length != fingerprints.Length || functions.Length != bodies.Length)
-        {
-            return false;
-        }
+        get { lock (Bodies) return Bodies.Count; }
+    }
 
-        var callees = new nint[functions.Length];
-        for (int i = 0; i < functions.Length; i++)
+    /// <summary>How many functions lowered so far run compiled.</summary>
+    public static int Attached { get; private set; }
+
+    /// <summary>How many functions lowered since anything was registered had no compiled method.</summary>
+    public static int Interpreted { get; private set; }
+
+    /// <summary>What to do with a function lowered that has no compiled method, before it is left to its instructions: a
+    /// test's, which compiles and registers it there and then.</summary>
+    internal static Action<ForgeModule, nint, int>? Missing { get; set; }
+
+    /// <summary>Adds a compiled function.</summary>
+    /// <param name="high">The first half of its lowering's hash.</param>
+    /// <param name="low">The second half.</param>
+    /// <param name="entry">The method that takes its arguments from a frame: given the function's instructions and it.</param>
+    /// <param name="direct">The method compiled code calls (<see cref="ForgeCallee.Direct"/>).</param>
+    public static void Register(ulong high, ulong low, delegate*<ForgeInstruction*, ulong*, void> entry, void* direct)
+    {
+        lock (Bodies) Bodies[new UInt128(high, low)] = ((nint)entry, (nint)direct);
+    }
+
+    /// <summary>Gives a function just lowered its compiled method, when the program has it.</summary>
+    internal static void Attach(ForgeModule module, ForgeCallee* callee, int count)
+    {
+        lock (Bodies)
         {
-            if ((uint)functions[i] >= (uint)script.Module.Functions.Count)
+            if (Bodies.Count == 0 && Missing is null) return;
+            UInt128 hash = Hash(module, callee, count);
+            if (Missing is not null && !Bodies.ContainsKey(hash)) Missing(module, (nint)callee, count);
+            if (Bodies.TryGetValue(hash, out (nint Entry, nint Direct) body))
             {
-                return false;
+                callee->Compiled = (delegate*<ForgeInstruction*, ulong*, void>)body.Entry;
+                callee->Direct = (void*)body.Direct;
+                Attached++;
             }
-
-            BytecodeFunction function = script.Module.Functions[functions[i]];
-            ForgeCallee* callee = forge.Lowered.Prepare(function, out _);
-            if (callee == null || Fingerprint(callee, forge.Lowered.CountOf(function)) != fingerprints[i])
+            else
             {
-                return false;
+                Interpreted++;
             }
-
-            callees[i] = (nint)callee;
         }
+    }
 
-        for (int i = 0; i < callees.Length; i++)
+    /// <summary>The hash of everything compiled code takes from a lowering: what each instruction does, its operands,
+    /// where it goes, and the frame. What differs from one load to the next (addresses, class ids) is left out: the code
+    /// reads those from the instructions as it runs.</summary>
+    /// <remarks>Half of a SHA-256: an addon cannot be made to match a method that was not written from it.</remarks>
+    internal static UInt128 Hash(ForgeModule module, ForgeCallee* callee, int count)
+    {
+        List<long> said = _said ??= [];
+        said.Clear();
+        void Mix(long value) => said.Add(value);
+        void Name(string text)
         {
-            ((ForgeCallee*)callees[i])->Compiled = (delegate*<ForgeInstruction*, ulong*, void>)bodies[i];
-        }
-
-        return true;
-    }
-
-    /// <summary>A function's instructions in a script, for compiled code that reads what they carry
-    /// (a static's address).</summary>
-    public static ForgeInstruction* CodeOf(ASLScript script, int function)
-    {
-        ForgeCallee* callee = script is ForgeScript forge ? forge.Lowered.Prepare(script.Module.Functions[function], out _) : null;
-        return callee != null ? callee->Code : null;
-    }
-
-    /// <summary>A function's descriptor in a script: what a virtual call's table holds for it.</summary>
-    public static void* CalleeOf(ASLScript script, int function)
-        => script is ForgeScript forge ? forge.Lowered.Prepare(script.Module.Functions[function], out _) : null;
-
-    /// <summary>The function a virtual call runs for an object of this class (null for none).</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void* Target(ForgeInstruction* ip, long type)
-    {
-        var site = (ForgeCallSite*)ip->Table;
-        return (ulong)type < (ulong)site->TargetCount ? site->Targets[type] : null;
-    }
-
-    /// <summary>A virtual call's frame, set up for the callee its table gave (as <see cref="Enter"/> does
-    /// for a direct one); null when the stack is too deep.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static ulong* EnterWith(ForgeInstruction* ip, ulong* f, void* target, out ForgeInstruction* code)
-    {
-        var site = (ForgeCallSite*)ip->Table;
-        var callee = (ForgeCallee*)target;
-        ulong* g = f + site->CallerFrameWords;
-        var context = (ForgeContext*)f[ForgeStack.ContextWord];
-        code = callee->Code;
-        if (++context->Depth > ForgeStack.MostDepth || g + callee->FrameWords > context->End
-            || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
-        {
-            context->Depth--;
-            return null;
-        }
-
-        ForgeStack.Enter(callee, g);
-        g[ForgeStack.ContextWord] = (ulong)context;
-        int* arguments = ForgeCallSite.Arguments(site);
-        for (int i = 0; i < site->ArgumentCount; i++)
-        {
-            g[ForgeStack.FirstParameter + i] = f[arguments[i]];
-        }
-
-        return g;
-    }
-
-    /// <summary>A function's constants in a script (a string constant's address differs per run).</summary>
-    public static ulong* ConstantsOf(ASLScript script, int function)
-    {
-        ForgeCallee* callee = script is ForgeScript forge ? forge.Lowered.Prepare(script.Module.Functions[function], out _) : null;
-        return callee != null ? callee->Constants : null;
-    }
-
-    /// <summary>A frameless function's fault: recorded, for its caller to raise.</summary>
-    public static void Fault(string type, string message)
-    {
-        FaultType = type;
-        FaultMessage = message;
-    }
-
-    /// <summary>A recursive frameless function going one deeper: false (and a fault recorded) past the
-    /// limit Forge keeps, or when the native stack is running out.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool Deeper()
-    {
-        if (++Depth > ForgeStack.MostDepth || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
-        {
-            Depth--;
-            Fault("System.StackOverflowException", "calls nested too deep");
-            return false;
-        }
-
-        return true;
-    }
-
-    /// <summary>A frameless function reaching a call to a function that only throws (a throw helper, as
-    /// the library's collections keep their bounds checks small with): the call waits, as a fault does,
-    /// for the first caller with a frame to make it.</summary>
-    public static void ThrowLater(void* callee, ulong[] arguments)
-    {
-        PendingThrow = callee;
-        PendingArguments = arguments;
-        FaultType = Pending;
-        FaultMessage = null;
-    }
-
-    /// <summary>The waiting fault raised at a frame's instruction: to its catch, or out of the frame.</summary>
-    public static ForgeInstruction* RaiseFault(ForgeInstruction* ip, ulong* f)
-    {
-        if (PendingThrow != null && ReferenceEquals(FaultType, Pending))
-        {
-            return ForgeExceptions.Throw(ip, f, MakePending(f));
-        }
-
-        string type = FaultType ?? "System.Exception";
-        FaultType = null;
-        return ForgeExceptions.Raise(ip, f, type, FaultMessage ?? string.Empty);
-    }
-
-    /// <summary>The waiting fault raised in a frame with nowhere to catch it: the frame ends with it.</summary>
-    public static void RaiseOut(ulong* f)
-    {
-        if (PendingThrow != null && ReferenceEquals(FaultType, Pending))
-        {
-            f[1] = (ulong)MakePending(f);
-            return;
-        }
-
-        string type = FaultType ?? "System.Exception";
-        FaultType = null;
-        f[1] = (ulong)ForgeExceptions.Make(f, type, FaultMessage ?? string.Empty);
-    }
-
-    /// <summary>The words "index 7 is outside an array of 3", as Forge says them.</summary>
-    public static string Outside(long index, long length) => ForgeExceptions.Outside(index, length, "an array");
-
-    /// <summary>Runs one instruction with Forge's own handler; the instruction to go on with.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static ForgeInstruction* Step(ForgeInstruction* ip, ulong* f) => ip->Handler(ip, f);
-
-    /// <summary>A new object: its words (header counted) and its class's id.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static ulong Allocate(ulong* f, int words, int classId)
-        => (ulong)Sweeper.Allocate(f, words, Sweeper.Header(Sweeper.KindObject, (ulong)classId));
-
-    /// <summary>
-    /// A direct call's frame, set up as Forge's call sets it up (its arguments copied in), and the
-    /// callee's code; null when the stack is too deep (the call is then left to Forge, which raises).
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static ulong* Enter(ForgeInstruction* ip, ulong* f, out ForgeInstruction* code)
-    {
-        var site = (ForgeCallSite*)ip->Table;
-        ForgeCallee* callee = site->Callee;
-        ulong* g = f + site->CallerFrameWords;
-        var context = (ForgeContext*)f[ForgeStack.ContextWord];
-        code = callee->Code;
-        if (++context->Depth > ForgeStack.MostDepth || g + callee->FrameWords > context->End
-            || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
-        {
-            context->Depth--;
-            return null;
-        }
-
-        ForgeStack.Enter(callee, g);
-        g[ForgeStack.ContextWord] = (ulong)context;
-        int* arguments = ForgeCallSite.Arguments(site);
-        for (int i = 0; i < site->ArgumentCount; i++)
-        {
-            g[ForgeStack.FirstParameter + i] = f[arguments[i]];
-        }
-
-        return g;
-    }
-
-    /// <summary>A direct call's frame gone: one call less deep.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void Leave(ulong* f) => ((ForgeContext*)f[ForgeStack.ContextWord])->Depth--;
-
-    /// <summary>What a call threw, thrown on from the calling instruction; where to go on.</summary>
-    public static ForgeInstruction* Thrown(ForgeInstruction* ip, ulong* f, ulong* g)
-        => ForgeExceptions.Throw(ip, f, (ulong*)g[1]);
-
-    /// <summary>A quotient as Forge divides (the divisor already known not to be zero).</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static long Div(long a, long b) => a == long.MinValue && b == -1 ? a : a / b;
-
-    /// <summary>A remainder as Forge takes one (the divisor already known not to be zero).</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static long Rem(long a, long b) => a == long.MinValue && b == -1 ? 0 : a % b;
-
-    /// <summary>A real to an integer, truncated and wrapped; nothing for NaN or infinity.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static long RealToInt(double real)
-        => Runtime.IntegerConversion.FromReal(real);
-
-    /// <summary>What a function's lowering looks like, as far as compiled code depends on it: how many
-    /// instructions, their operand words, and where each one goes.</summary>
-    internal static ulong Fingerprint(ForgeCallee* callee, int count)
-    {
-        ulong hash = 14695981039346656037UL;
-        void Mix(long value)
-        {
-            hash = (hash ^ (ulong)value) * 1099511628211UL;
+            said.Add(text.Length);
+            foreach (char letter in text) said.Add(letter);
         }
 
         ForgeInstruction* code = callee->Code;
+        long Place(ForgeInstruction* target) => target == null ? -1 : target - code;
+
         Mix(count);
         Mix(callee->FrameWords);
+        Mix(callee->Parameters);
+        Mix(callee->LocalsAt);
+        Mix(callee->Locals);
+        Mix(callee->ConstantsAt);
+        Mix(callee->ConstantCount);
+        Mix(callee->FloatsAt);
+        Mix(callee->Floats);
+        for (int i = 0; i < callee->ConstantCount; i++)
+        {
+            bool owned = module.Owns(callee->Constants[i]);
+            Mix(owned ? 1 : 0);
+            Mix(owned ? 0 : (long)callee->Constants[i]);
+        }
+
+        Mix(callee->ReferenceCount);
+        Mix(callee->ClearedReferencesFrom);
+        for (int i = 0; i < callee->ReferenceCount; i++) Mix(callee->ReferenceWords[i]);
+
         for (int i = 0; i < count; i++)
         {
             ForgeInstruction* ip = code + i;
+            Handler handler = ForgeHandlers.Of(ip->Handler);
+            Mix((long)handler.Kind);
+            Mix(Place(ip->Taken));
+            Mix(Place(ip->NotTaken));
+            if (handler.Kind == HandlerKind.Other) continue;
+
+            Name(handler.First);
+            Name(handler.Second);
+            Name(handler.Fit);
+            Mix(handler.Ticks ? 1 : 0);
+            if (handler.Kind is HandlerKind.Handled or HandlerKind.Override)
+            {
+                // Only the words it touches: the rest is the handler's own business
+                foreach (int word in ForgeHandlers.Reads(ip, handler)) Mix(word);
+                Mix(handler.Second.Contains('a', StringComparison.Ordinal) ? ip->A : -1);
+                continue;
+            }
+
             Mix(ip->A);
             Mix(ip->B);
             Mix(ip->C);
-            Mix(ip->Taken == null ? -1 : ip->Taken - code);
-            Mix(ip->NotTaken == null ? -1 : ip->NotTaken - code);
+            switch (handler.Kind)
+            {
+                // D is a class's id, another one each run: read from the instruction
+                case HandlerKind.NewObject or HandlerKind.NewArray:
+                    break;
+                case HandlerKind.LoadArrayInside or HandlerKind.LoadArrayInsideReal:
+                    Mix(ip->D);
+                    Mix((long)ip->Table);
+                    break;
+
+                // Where the values are, rather than where that is written down
+                case HandlerKind.LoadWords or HandlerKind.SaveWords:
+                    Mix(ip->D);
+                    foreach (int place in Places(ip, handler.Kind)) Mix(place);
+                    break;
+                case HandlerKind.RealK or HandlerKind.CompareRealK or HandlerKind.BranchRealK:
+                    Mix((long)ip->Real);
+                    break;
+                case HandlerKind.Math:
+                    Mix(ip->D);
+                    Name(ForgeLibrary.MathName(ip->Table));
+                    break;
+                case HandlerKind.SwitchDense or HandlerKind.SwitchSparse:
+                    foreach ((long value, int target) in Cases(code, ip, handler.Kind))
+                    {
+                        Mix(value);
+                        Mix(target);
+                    }
+
+                    break;
+                case HandlerKind.Call or HandlerKind.CallReal or HandlerKind.CallDelegate or HandlerKind.CallDelegateReal:
+                    var site = (ForgeCallSite*)ip->Table;
+                    Mix(ip->D);
+
+                    // A call of the function itself is compiled as one
+                    Mix(site->Callee == null ? 0 : site->Callee == callee ? 2 : 1);
+                    Mix(site->ArgumentCount);
+                    for (int k = 0; k < site->ArgumentCount; k++) Mix(ForgeCallSite.Arguments(site)[k]);
+                    break;
+                default:
+                    Mix(ip->D);
+                    break;
+            }
         }
 
-        for (int i = 0; i < callee->ConstantCount; i++)
-        {
-            Mix(callee->ConstantsAt + i);
-        }
-
-        return hash;
+        Span<byte> made = stackalloc byte[32];
+        SHA256.HashData(MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(said)), made);
+        return new UInt128(BitConverter.ToUInt64(made), BitConverter.ToUInt64(made[8..]));
     }
 
-    // The waiting throw made: the function run in a frame after this one, and what it threw
-    private static ulong* MakePending(ulong* f)
+    /// <summary>A switch's cases and the instruction each goes to, as its table says them.</summary>
+    internal static List<(long Value, int Target)> Cases(ForgeInstruction* code, ForgeInstruction* ip, HandlerKind kind)
     {
-        var callee = (ForgeCallee*)PendingThrow;
-        ulong[] arguments = PendingArguments ?? [];
-        PendingThrow = null;
-        PendingArguments = null;
-        FaultType = null;
-        ulong* g = f + ((ForgeCallee*)f[ForgeStack.CalleeWord])->FrameWords;
-        var context = (ForgeContext*)f[ForgeStack.ContextWord];
-        if (++context->Depth > ForgeStack.MostDepth || g + callee->FrameWords > context->End
-            || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        var cases = new List<(long, int)>();
+        long* table = ip->Table;
+        if (kind == HandlerKind.SwitchDense)
         {
-            context->Depth--;
-            return ForgeExceptions.Make(f, "System.StackOverflowException", "calls nested too deep");
+            for (long at = 0; at < table[1]; at++)
+            {
+                var target = (ForgeInstruction*)table[2 + at];
+                if (target != ip->NotTaken) cases.Add((table[0] + at, (int)(target - code)));
+            }
+        }
+        else
+        {
+            for (long at = 0; at < table[0]; at++)
+            {
+                cases.Add((table[1 + (at * 2)], (int)((ForgeInstruction*)table[2 + (at * 2)] - code)));
+            }
         }
 
-        ForgeStack.Enter(callee, g);
-        g[ForgeStack.ContextWord] = (ulong)context;
-        for (int i = 0; i < arguments.Length && i < callee->Parameters; i++)
-        {
-            g[ForgeStack.FirstParameter + i] = arguments[i];
-        }
-
-        ForgeStack.Run(callee, g);
-        context->Depth--;
-        return g[1] != 0
-            ? (ulong*)g[1]
-            : ForgeExceptions.Make(f, "System.InvalidOperationException", "a function that only throws returned");
+        return cases;
     }
+
+    /// <summary>Whether a call of a method the runtime also has (its instruction's site) is for its handler: the receiver's
+    /// class has one of its own, or there is no receiver.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool Overrides(ForgeInstruction* ip, long receiver)
+    {
+        if (receiver == 0) return true;
+        ulong header = *(ulong*)receiver;
+        return Sweeper.KindOf(header) == Sweeper.KindObject && OverridesOf((ForgeCallSite*)ip->Table, (uint)header);
+    }
+
+    private static bool OverridesOf(ForgeCallSite* site, uint type)
+        => type < (uint)site->TargetCount && site->Targets[type] != null;
+
+    /// <summary>Two strings the same text (or both null).</summary>
+    public static long SameText(long left, long right) => ForgeStringOps.Same((ulong*)left, (ulong*)right) ? 1 : 0;
+
+    /// <summary>Two strings not the same text.</summary>
+    public static long OtherText(long left, long right) => ForgeStringOps.Same((ulong*)left, (ulong*)right) ? 0 : 1;
+
+    /// <summary>Two references equal: strings by their text, boxes by their value.</summary>
+    public static long SameValue(long left, long right) => ForgeStringOps.SameValue((ulong*)left, (ulong*)right) ? 1 : 0;
+
+    /// <summary>The hash of a reference: a string's of its text, a box's of its value.</summary>
+    public static long HashOf(long value) => ForgeStringOps.HashOf((ulong*)value);
+
+    /// <summary>The hash of a whole number.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long HashOfNumber(long value) => value.GetHashCode();
+
+    /// <summary>Runs the rest of a function as instructions, from one its compiled code does not go on from.</summary>
+    public static void Resume(ForgeInstruction* ip, ulong* f)
+    {
+        while (ip != null) ip = ip->Handler(ip, f);
+    }
+
+    /// <summary>Counts turns of a loop, or a call, against the script's time.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void Charge(ForgeContext* x, ForgeCallee* t, int ticks)
+    {
+        x->Countdown -= ticks;
+        if (x->Countdown <= 0) ForgeLimits.Look(x, t);
+    }
+
+    /// <summary>Whether there is room for a call after all, when its frame would not fit or the host's stack has not been
+    /// looked at this far down; when not, it has thrown.</summary>
+    /// <remarks>The host is asked how much of its stack is left, and not again until calls have gone a part of that
+    /// further down.</remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static bool Deeper(ForgeContext* x, ForgeCallee* t, ulong* f, int words)
+    {
+        if (f + words <= x->End && RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        {
+            byte here;
+            x->RoomTo = (nuint)(&here) - (16 * 1024);
+            return true;
+        }
+
+        // Thrown in a frame with nothing in it, which there is always room for
+        int exceptionWord = ForgeStack.ExceptionWord;
+        ForgeCallee empty = *t;
+        empty.FrameWords = ForgeStack.FirstParameter;
+        empty.ReferenceWords = &exceptionWord;
+        empty.ReferenceCount = 1;
+        new Span<ulong>(f, ForgeStack.FirstParameter).Clear();
+        f[ForgeStack.ContextWord] = (ulong)x;
+        f[ForgeStack.CalleeWord] = (ulong)(&empty);
+        x->Threw = ForgeExceptions.Make(f, "System.StackOverflowException", "calls nested too deep");
+        return false;
+    }
+
+    /// <summary>The frame of a function that keeps nothing in one, for a handler to run in.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void Frame(ForgeContext* x, ForgeCallee* t, ulong* f)
+    {
+        ForgeStack.Enter(t, f);
+        f[ForgeStack.ContextWord] = (ulong)x;
+        for (int i = 0; i < t->ReferenceCount; i++) f[t->ReferenceWords[i]] = 0;
+    }
+
+    /// <summary>Leaves a function from its frame: what it gave back, or what it threw.</summary>
+    public static long Out(ForgeContext* x, ulong* f)
+    {
+        x->Threw = (ulong*)f[1];
+        return (long)f[0];
+    }
+
+    /// <summary>An instruction left to its handler, which raises why, and out of the function: up to three operands,
+    /// their words packed sixteen bits each (0: none).</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static long Fault(ForgeContext* x, ForgeCallee* t, ulong* f, int at, long words, ulong a, ulong b, ulong d)
+    {
+        if ((ushort)words != 0) f[(ushort)words] = a;
+        if ((ushort)(words >> 16) != 0) f[(ushort)(words >> 16)] = b;
+        if ((ushort)(words >> 32) != 0) f[(ushort)(words >> 32)] = d;
+        ForgeInstruction* ip = t->Code + at;
+        ip->Handler(ip, f);
+        return Out(x, f);
+    }
+
+    /// <summary><see cref="Fault"/> for a function without a frame, which gets one first.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static long FaultOut(ForgeContext* x, ForgeCallee* t, ulong* f, int at, long words, ulong a, ulong b, ulong d)
+    {
+        Frame(x, t, f);
+        return Fault(x, t, f, at, words, a, b, d);
+    }
+
+    /// <summary>What was called threw, and this frame catches it.</summary>
+    public static void Caught(ForgeContext* x, ulong* f)
+    {
+        f[ForgeStack.ExceptionWord] = (ulong)x->Threw;
+        x->Threw = null;
+    }
+
+    /// <summary>Where the values of the struct an instruction copies to or from the frame are in memory.</summary>
+    internal static ReadOnlySpan<int> Places(ForgeInstruction* ip, HandlerKind kind)
+        => new(ip->Table, kind == HandlerKind.LoadWords ? ip->D : ip->C);
+
+    /// <summary>What an address points at: a whole word, or, when it says so, what takes less.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float SingleAt(long address)
+        => (address & (long)ForgeCells.Narrow) != 0 ? *(float*)(address & ~(long)ForgeCells.Narrow) : (float)*(double*)address;
+
+    /// <inheritdoc cref="SingleAt"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long IntAt(long address)
+        => (address & (long)ForgeCells.Narrow) != 0 ? *(int*)(address & ~(long)ForgeCells.Narrow) : *(long*)address;
+
+    /// <inheritdoc cref="SingleAt"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long ByteAt(long address)
+        => (address & (long)ForgeCells.Narrow) != 0 ? *(byte*)(address & ~(long)ForgeCells.Narrow) : *(long*)address;
+
+    /// <summary>A value put where an address points.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void PutAt(long address, float value)
+    {
+        if ((address & (long)ForgeCells.Narrow) != 0) *(float*)(address & ~(long)ForgeCells.Narrow) = value;
+        else *(double*)address = value;
+    }
+
+    /// <inheritdoc cref="PutAt(long, float)"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void PutAt(long address, int value)
+    {
+        if ((address & (long)ForgeCells.Narrow) != 0) *(int*)(address & ~(long)ForgeCells.Narrow) = value;
+        else *(long*)address = value;
+    }
+
+    /// <inheritdoc cref="PutAt(long, float)"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void PutAt(long address, byte value)
+    {
+        if ((address & (long)ForgeCells.Narrow) != 0) *(byte*)(address & ~(long)ForgeCells.Narrow) = value;
+        else *(long*)address = value;
+    }
+
+    /// <summary>A struct's bytes copied into another of its class.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void MoveBytes(long into, long from, int bytes) => ForgeStructs.Move((ulong*)into, (ulong*)from, bytes);
+
+    /// <summary>A new object: its words (header counted) and its class's id.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long Allocate(ulong* f, int words, int classId)
+        => (long)Sweeper.Allocate(f, words, Sweeper.Header(Sweeper.KindObject, (ulong)classId));
+
+    /// <summary>A new array of a length already known to be one; <paramref name="info"/> says what it holds.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long AllocateArray(ulong* f, long length, int size, int info)
+    {
+        ulong* block = Sweeper.Allocate(f, 2 + (((length * size) + 7) / 8), Sweeper.Header(Sweeper.KindArray, (uint)info));
+        block[1] = (ulong)length;
+        return (long)block;
+    }
+
+    /// <summary>A real as an integer, as Forge converts one.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long RealToInt(double real) => Runtime.IntegerConversion.FromReal(real);
 }

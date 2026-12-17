@@ -276,7 +276,17 @@ public sealed class TypeSymbol : Symbol
     /// <remarks>
     /// Set only on an instantiation, where the answer is the closed aggregate it was made for.
     /// </remarks>
-    public AggregateType? ConstructedSelf { get; set; }
+    public AggregateType? ConstructedSelf
+    {
+        get => _constructedSelf;
+        set
+        {
+            _constructedSelf = value;
+            if (value is not null) value.Constructed = this;
+        }
+    }
+
+    private AggregateType? _constructedSelf;
 
     /// <summary>
     /// How many type parameters it declares for itself, as written.

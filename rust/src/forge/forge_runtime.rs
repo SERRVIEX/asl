@@ -90,6 +90,10 @@ pub struct ForgeCallee {
     pub constants_at: i32,
     pub constant_count: i32,
 
+    /// The frame words that only ever hold a float, one after another.
+    pub floats_at: i32,
+    pub floats: i32,
+
     /// The frame words that hold references: what the collector follows, and what a call clears
     /// first (past the parameters) so it never follows what an earlier frame left there.
     pub reference_words: *mut i32,
@@ -105,13 +109,23 @@ pub struct ForgeCallee {
     /// What it gives back: nothing, a number, a real or a reference (the Returns constants).
     pub returns: i32,
 
+    /// The class of the plain struct it gives back, whose pointer alone does not say it; 0 for anything else.
+    pub returns_struct: i32,
+
     /// Its code compiled ahead of time to host code (`ForgeCompiled`), run in place of the
     /// instructions when set; given the instructions and the frame.
     pub compiled: Option<ForgeCompiledCode>,
 
+    /// The same code with its arguments and result passed as a host function's are (`ForgeCompiled`), what compiled code
+    /// calls: `unsafe fn(*mut ForgeContext, *mut ForgeCallee, *mut u64, i64...) -> i64`, or null.
+    pub direct: *const (),
+
     /// The script (owner, ForgeLimits) whose module this function was lowered in: what it
     /// allocates counts against that one.
     pub owner: i32,
+
+    /// Its number among every function of the process: what a call site is written to call (ForgeAOT).
+    pub number: u32,
 }
 
 impl ForgeCallee {
@@ -163,6 +177,13 @@ pub struct ForgeContext {
 
     /// The owner whose call from the host is running: whose time limit the deadline is.
     pub owner: i32,
+
+    /// What a function compiled code called threw, until its caller takes it: null when it returned.
+    pub threw: *mut u64,
+
+    /// How far down the host's stack is known to have room for compiled code to call (ForgeCompiled): looked at again
+    /// below it.
+    pub room_to: usize,
 }
 
 thread_local! {
@@ -242,6 +263,9 @@ impl ForgeStack {
     /// Words in a thread's stack: 8 MB.
     pub const WORDS: i32 = 1 << 20;
 
+    /// Words kept past `ForgeContext::end`, for the frame a function without one is given when it faults.
+    pub const SPARE: usize = 1024;
+
     /// How deep calls may nest before the call is handed to the interpreter (the host's stack is
     /// also checked as calls go deeper, ForgeOps.Enter).
     pub const MOST_DEPTH: i32 = 100000;
@@ -306,7 +330,8 @@ impl ForgeStack {
             let made = std::alloc::alloc_zeroed(words) as *mut u64;
             let shape = std::alloc::Layout::from_size_align(std::mem::size_of::<ForgeContext>(), 64).unwrap();
             let context = std::alloc::alloc_zeroed(shape) as *mut ForgeContext;
-            (*context).end = made.add(ForgeStack::WORDS as usize);
+            (*context).end = made.add(ForgeStack::WORDS as usize - ForgeStack::SPARE);
+            (*context).room_to = usize::MAX;
             BASE.with(|b| b.set(made));
             CONTEXT.with(|c| c.set(context));
             made
@@ -417,7 +442,7 @@ impl ForgeStack {
 pub mod bridge {
     use std::rc::Rc;
 
-    use crate::semantics::r#type::{AggregateType, ASLType, ArrayType, LiteralType, NullableType, PrimitiveType, TypeParameterType, UnionType};
+    use crate::semantics::r#type::{AggregateType, ASLType, ArrayType, LiteralType, NullableType, PrimitiveType, UnionType};
     use crate::semantics::symbol::{EnumMemberSymbol, FieldSymbol, MethodSymbol, Symbol, TypeSymbol};
 
     /// What a dictionary keyed by a class's reference (C# reference equality) keys it by: its address.
@@ -456,11 +481,6 @@ pub mod bridge {
         t.as_union()
     }
 
-    /// `type is TypeParameterType p`.
-    pub fn type_parameter(t: &ASLType) -> Option<TypeParameterType> {
-        t.as_type_parameter()
-    }
-
     /// A symbol that is a type (`ip.Symbol is TypeSymbol type`).
     pub fn type_symbol(s: Option<&Symbol>) -> Option<TypeSymbol> {
         s.and_then(|s| s.as_type()).cloned()
@@ -496,9 +516,9 @@ pub mod bridge {
         crate::runtime::runtime_layout::RuntimeLayout::of(t)
     }
 
-    /// Where a field sits in a class's objects (`RuntimeLayout.IndexOf(type, field)`), or -1.
-    pub fn field_index(t: &TypeSymbol, field: &FieldSymbol) -> i32 {
-        crate::runtime::runtime_layout::RuntimeLayout::index_of(Some(t), field)
+    /// The word a field starts at in a class's objects (`RuntimeLayout.WordOf(type, field)`).
+    pub fn field_word(t: &TypeSymbol, field: &FieldSymbol) -> i32 {
+        crate::runtime::runtime_layout::RuntimeLayout::word_of(Some(t), field)
     }
 
     /// A class's field by name, through its bases (the first found, the most derived).
@@ -531,7 +551,7 @@ pub mod bridge {
                     continue;
                 }
 
-                let index = field_index(t, field);
+                let index = crate::runtime::runtime_layout::RuntimeLayout::index_of(Some(t), field);
                 if index >= 0 {
                     found.push((field.clone(), index));
                 }

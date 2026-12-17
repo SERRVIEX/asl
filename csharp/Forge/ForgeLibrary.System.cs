@@ -111,9 +111,9 @@ internal static unsafe partial class ForgeLibrary
         {
             TypeSymbol type = ForgeTypes.TypeOf(id);
             var field = (FieldSymbol)type.Lookup("state")[0];
-            return RuntimeLayout.IndexOf(type, field);
+            return RuntimeLayout.WordOf(type, field);
         });
-        return (long*)(generator + 1 + slot);
+        return (long*)(generator + slot);
     }
 
     // SplitMix64's finaliser: the state's bits avalanched

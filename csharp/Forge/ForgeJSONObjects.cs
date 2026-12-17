@@ -221,7 +221,7 @@ internal static unsafe class ForgeJSONObjects
         RuntimeLayout from = RuntimeLayout.Of(source);
         RuntimeLayout to = RuntimeLayout.Of(target);
         ForgeTemporaries.Hold(value);
-        ulong* made = Sweeper.Allocate(f, 1 + to.Shapes.Length, Sweeper.Header(Sweeper.KindObject, (ulong)ForgeTypes.Id(target)));
+        ulong* made = ForgeStructs.Make(f, target);
         ForgeTemporaries.Hold(made);
         foreach ((FieldSymbol field, int index) in to.Indices)
         {
@@ -238,6 +238,14 @@ internal static unsafe class ForgeJSONObjects
             }
 
             ASLType wanted = ForgeDynamic.Resolved(field.Type, target);
+
+            // A struct goes only where that same one is kept
+            if (match is not null && from.StructFields[given] is { } held && ReferenceEquals(held, to.StructFields[index]))
+            {
+                ForgeStructs.WriteField(f, made, to, index, ForgeStructs.ReadField(f, value, from, given));
+                continue;
+            }
+
             BytecodeTypeKind wantedKind = to.References[index] ? BytecodeTypeKind.Ptr : BytecodeType.Of(wanted).Kind;
             if (match is null && ForgeProperties.Get(value, field.Name, out ulong added))
             {
@@ -246,7 +254,7 @@ internal static unsafe class ForgeJSONObjects
                     fault = $"'{field.Name}' is a '{wanted}' and cannot hold {wrongAdded}";
                     break;
                 }
-                made[1 + index] = fitted;
+                ForgeCells.Write(made, to.Places[index], fitted);
                 continue;
             }
             if (match is null || from.StructFields[given] is not null)
@@ -261,18 +269,18 @@ internal static unsafe class ForgeJSONObjects
 
             // A null given for one that may be left out is as if it were left out (JSON writes "nothing" as null): a
             // number or a flag not there reads as its default
-            if (field.IsOptional && givenKind == BytecodeTypeKind.Ptr && value[1 + given] == 0)
+            if (field.IsOptional && givenKind == BytecodeTypeKind.Ptr && ForgeCells.Read(value, from.Places[given]) == 0)
             {
                 continue;
             }
 
-            if (Fit(f, value[1 + given], givenKind, wanted, wantedKind, out ulong word) is { } wrong)
+            if (Fit(f, ForgeCells.Read(value, from.Places[given]), givenKind, wanted, wantedKind, out ulong word) is { } wrong)
             {
                 fault = $"'{field.Name}' is a '{wanted}' and cannot hold {wrong}";
                 break;
             }
 
-            made[1 + index] = word;
+            ForgeCells.Write(made, to.Places[index], word);
         }
 
         ForgeTemporaries.Release(2);
@@ -610,7 +618,7 @@ internal static unsafe class ForgeJSONObjects
                         Node value = i < fields.Values.Count && fields.Values[i].Key == field.Name
                             ? fields.Values[i].Value
                             : fields.Get(field.Name);
-                        made[1 + field.Index] = Make(f, value, field.Declared);
+                        ForgeCells.Write(made, field.Place, Make(f, value, field.Declared));
                     }
 
                     ForgeTemporaries.Release(1);
@@ -632,6 +640,7 @@ internal static unsafe class ForgeJSONObjects
     // An array of this element type, as `new T[length]` makes it
     internal static ulong* NewArray(ulong* f, ASLType element, long length)
     {
+        if (Layout.StructOf(element) is { } held) return ForgeStructs.MakeArray(f, length, ForgeArrays.Info(element), ForgeTypes.Id(held));
         BytecodeTypeKind kind = BytecodeType.Of(element).Kind;
         int size = kind switch
         {
@@ -657,8 +666,10 @@ internal static unsafe class ForgeJSONObjects
         }
     }
 
+    // An item's word; a struct in the array's own words (BytecodeTypeKind.Struct) as a pointer to it there
     private static ulong LoadItem(ulong* array, long index, BytecodeTypeKind kind)
     {
+        if (kind == BytecodeTypeKind.Struct) return (ulong)ForgeArrays.Place(array, index);
         byte* data = (byte*)(array + 2);
         return kind switch
         {
@@ -716,6 +727,18 @@ internal static unsafe class ForgeJSONObjects
                     if (a[1] != b[1]) return false;
                     BytecodeTypeKind items = ForgeDynamic.ItemKind(a);
                     if (items != ForgeDynamic.ItemKind(b)) return false;
+                    if (items == BytecodeTypeKind.Struct)
+                    {
+                        int held = ForgeArrays.StructOf(*a);
+                        if (held != ForgeArrays.StructOf(*b)) return false;
+                        for (long i = 0; i < (long)a[1]; i++)
+                        {
+                            if (!SameWords(ForgeArrays.Place(a, i), ForgeArrays.Place(b, i), held, depth + 1)) return false;
+                        }
+
+                        return true;
+                    }
+
                     for (long i = 0; i < (long)a[1]; i++)
                     {
                         ulong x = LoadItem(a, i, items), y = LoadItem(b, i, items);
@@ -729,19 +752,34 @@ internal static unsafe class ForgeJSONObjects
                 {
                     int id = (int)(*a & 0xFFFFFFFF);
                     if (id == 0 || id != (int)(*b & 0xFFFFFFFF) || !ForgeTypes.TypeOf(id).IsShape) return false;
-                    RuntimeLayout layout = RuntimeLayout.Of(ForgeTypes.TypeOf(id));
-                    for (int i = 0; i < layout.References.Length; i++)
-                    {
-                        ulong x = a[1 + i], y = b[1 + i];
-                        if (layout.References[i] ? !Same((ulong*)x, (ulong*)y, depth + 1) : x != y) return false;
-                    }
-
-                    return true;
+                    return SameWords(a, b, id, depth + 1);
                 }
 
             default:
                 return false;
         }
+    }
+
+    // The fields of two objects (or plain structs) of a class: references by what they hold
+    private static bool SameWords(ulong* a, ulong* b, int id, int depth)
+    {
+        ForgeTypeInfo* info = ForgeTypes.Infos + id;
+        int reference = 0;
+        int words = info->Bytes / sizeof(ulong);
+        for (int word = 1; word <= words; word++)
+        {
+            bool isReference = reference < info->ReferenceCount && info->ReferenceWords[reference] == word;
+            if (isReference) reference++;
+            if (isReference ? !Same((ulong*)a[word], (ulong*)b[word], depth) : a[word] != b[word]) return false;
+        }
+
+        // What is left of a struct that does not end at a whole word
+        for (int at = (words + 1) * sizeof(ulong); at < sizeof(ulong) + info->Bytes; at++)
+        {
+            if (((byte*)a)[at] != ((byte*)b)[at]) return false;
+        }
+
+        return true;
     }
 
     // A word of one kind made a place of another type: null, or what it holds that does not fit
@@ -802,7 +840,8 @@ internal static unsafe class ForgeJSONObjects
                     BytecodeTypeKind wantedItem = BytecodeType.Of(array.Element).Kind;
 
                     // Its items as they are, when they are already what is wanted
-                    if (itemKind == wantedItem && (itemKind != BytecodeTypeKind.Ptr || array.Element.Kind is TypeKind.Any))
+                    if ((uint)*value == (uint)ForgeArrays.Info(array.Element)
+                        || itemKind == wantedItem && (itemKind is not (BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct) || array.Element.Kind is TypeKind.Any))
                     {
                         return null;
                     }
@@ -814,7 +853,9 @@ internal static unsafe class ForgeJSONObjects
                     string? wrong = null;
                     for (long i = 0; i < length && wrong is null; i++)
                     {
-                        wrong = Fit(f, LoadItem(value, i, itemKind), itemKind, array.Element, wantedItem, out ulong item);
+                        bool isStruct = itemKind == BytecodeTypeKind.Struct;
+                        ulong given = isStruct ? (ulong)ForgeStructs.ReadElement(f, value, i) : LoadItem(value, i, itemKind);
+                        wrong = Fit(f, given, isStruct ? BytecodeTypeKind.Ptr : itemKind, array.Element, wantedItem, out ulong item);
                         if (wrong is null) StoreItem(made, i, item);
                     }
 
@@ -1016,8 +1057,14 @@ internal static unsafe class ForgeJSONObjects
         {
             switch (kind)
             {
-                case BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct:
+                case BytecodeTypeKind.Ptr:
                     return Value((ulong*)word, depth);
+
+                // In its owner's words: only its type says what it is, and nothing in it can hold it
+                case BytecodeTypeKind.Struct:
+                    if (depth >= Deepest) Fault = $"JSON.stringify went deeper than {Deepest}";
+                    else Fields((ulong*)word, ForgeJSONPlans.Of(ForgeTypes.Id(Layout.StructOf(type)!)), depth);
+                    return true;
                 case BytecodeTypeKind.I1:
                     Text.Append(word != 0 ? "true" : "false");
                     return true;
@@ -1103,13 +1150,21 @@ internal static unsafe class ForgeJSONObjects
             // A List is the array of what it holds
             if (plan.Items >= 0 && plan.Count >= 0)
             {
-                var array = (ulong*)value[1 + plan.Items];
-                long length = array == null ? 0 : (long)value[1 + plan.Count];
+                var array = (ulong*)value[plan.Items];
+                long length = array == null ? 0 : (long)value[plan.Count];
                 Items(array, length, depth);
                 _open.Remove((nint)value);
                 return true;
             }
 
+            Fields(value, plan, depth, isObject: true);
+            _open.Remove((nint)value);
+            return true;
+        }
+
+        // An object's fields, then what was added to it; a struct in its owner's words has only fields
+        private void Fields(ulong* value, JSONPlan plan, int depth, bool isObject = false)
+        {
             Text.Append('{');
             bool first = true;
             foreach (JSONField field in plan.Fields)
@@ -1117,7 +1172,7 @@ internal static unsafe class ForgeJSONObjects
                 if (Fault is not null) break;
                 if (Keys is not null && !Keys.Contains(field.Name)) continue;
                 BytecodeTypeKind kind = field.Kind;
-                ulong word = value[1 + field.Index];
+                ulong word = kind == BytecodeTypeKind.Struct ? (ulong)ForgeCells.Inside(value, field.Place) : ForgeCells.Read(value, field.Place);
 
                 // Left out: an optional field not given, and a function
                 if (kind == BytecodeTypeKind.Ptr && (word == 0 && field.Optional || word != 0 && Sweeper.KindOf(*(ulong*)word) == Sweeper.KindDelegate))
@@ -1133,7 +1188,7 @@ internal static unsafe class ForgeJSONObjects
                 Word(word, kind, field.Type, depth + 1);
             }
 
-            ReadOnlySpan<ulong> pairs = ForgeProperties.Pairs(value);
+            ReadOnlySpan<ulong> pairs = isObject ? ForgeProperties.Pairs(value) : [];
             for (int i = 0; i < pairs.Length && pairs[i] != 0 && Fault is null; i += 2)
             {
                 ReadOnlySpan<char> name = ForgeStrings.Span((ulong*)pairs[i]);
@@ -1150,8 +1205,6 @@ internal static unsafe class ForgeJSONObjects
 
             if (!first) Line(depth);
             Text.Append('}');
-            _open.Remove((nint)value);
-            return true;
         }
 
         private void Items(ulong* array, long length, int depth)

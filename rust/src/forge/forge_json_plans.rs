@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::bytecode::bytecode_type::{BytecodeType, BytecodeTypeKind};
+use crate::forge::forge_cells::ForgeCells;
 use crate::forge::forge_dynamic::ForgeDynamic;
 use crate::forge::forge_runtime::ForgeGlobal;
 use crate::forge::forge_types::ForgeTypes;
@@ -24,7 +25,11 @@ pub(crate) struct JsonField {
 
     /// Its name quoted, as it is written before its value.
     pub quoted: Vec<u16>,
-    pub index: usize,
+
+    /// The word of the object it is at.
+    pub place: i32,
+
+    /// What its word is held as; a struct, when it is one in the object's own words.
     pub kind: BytecodeTypeKind,
     pub r#type: ASLType,
 
@@ -38,7 +43,7 @@ pub(crate) struct JsonPlan {
     pub fields: Vec<JsonField>,
     pub words: usize,
 
-    /// A List's fields that hold its items and how many there are: it is written as an array.
+    /// The words of a List's fields that hold its items and how many there are: it is written as an array.
     pub list: Option<(usize, usize)>,
 }
 
@@ -88,7 +93,9 @@ impl ForgeJSONPlans {
             .into_iter()
             .map(|(field, index)| {
                 let held = ForgeDynamic::resolved(&field.r#type(), r#type);
-                let kind = if layout.references()[index] || layout.struct_fields()[index].is_some() {
+                let kind = if layout.inline()[index] {
+                    BytecodeTypeKind::Struct
+                } else if layout.references()[index] || layout.struct_fields()[index].is_some() {
                     BytecodeTypeKind::Ptr
                 } else {
                     BytecodeType::of(Some(&held)).kind
@@ -96,14 +103,23 @@ impl ForgeJSONPlans {
                 let units: Vec<u16> = field.name().encode_utf16().collect();
                 let mut quoted = Vec::new();
                 quote(&mut quoted, &units);
-                JsonField { name: field.name().to_string(), units, quoted, index, kind, r#type: held, declared: field.r#type(), optional: field.is_optional() }
+                JsonField {
+                    name: field.name().to_string(),
+                    units,
+                    quoted,
+                    place: layout.places()[index],
+                    kind,
+                    r#type: held,
+                    declared: field.r#type(),
+                    optional: field.is_optional(),
+                }
             })
             .collect();
 
         let is_list = r#type.instantiated_from().unwrap_or_else(|| r#type.clone()).qualified_name() == "System.Collections.List";
-        let at = |name: &str| fields.iter().find(|f| f.name == name).map(|f| f.index);
+        let at = |name: &str| fields.iter().find(|f| f.name == name).map(|f| ForgeCells::offset_of(f.place) as usize / 8);
         let list = if is_list { at("items").zip(at("_count")) } else { None };
-        JsonPlan { fields, words: layout.shapes().len(), list }
+        JsonPlan { fields, words: ForgeCells::words_of(layout.bytes()) as usize, list }
     }
 
     /// The object type with these keys in this order, if it was made before.

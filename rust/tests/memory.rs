@@ -9,6 +9,7 @@ mod support;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use asl::forge::sweeper::Sweeper;
 use asl::scripting::asl_expression::ASLExpression;
 
 struct Counting;
@@ -99,7 +100,9 @@ return 0;
         Ok(())
     }
 
-    // A trend between windows after warming up, as the C#
+    // A trend between windows after warming up, as the C#. Forge's own heap grows until its first collection, which a
+    // small threshold has come early in the warm-up
+    Sweeper::set_forced_threshold(Some(1 << 20));
     for round in 0..900 {
         once(round)?;
     }

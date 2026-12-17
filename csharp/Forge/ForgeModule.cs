@@ -50,8 +50,9 @@ public sealed unsafe class ForgeModule : IDisposable
     private readonly List<TypeSymbol> _types = [];
     private readonly Dictionary<MethodSymbol, nint> _dispatch = [];
     private readonly Dictionary<MethodSymbol, int> _dispatchCounts = [];
+    private readonly Dictionary<TypeSymbol, nint> _places = [];
     // Each type's static fields: a block of words owned by the module, its references the collector's roots
-    private readonly Dictionary<TypeSymbol, (nint Words, Dictionary<FieldSymbol, int> Indices, FieldShape[] Shapes)> _statics = [];
+    private readonly Dictionary<TypeSymbol, (nint Words, Dictionary<FieldSymbol, int> Indices, FieldShape[] Shapes, int[] Places)> _statics = [];
     private readonly HashSet<TypeSymbol> _uninitialized = [];
     // Each function by its generic definition and its own name, which carries the type arguments it was
     // made for, each in brackets (BytecodeGenerator.Instantiated): Get in a List<int> is Get<int>. A
@@ -105,6 +106,7 @@ public sealed unsafe class ForgeModule : IDisposable
     /// <param name="module">The module, or null to lower single functions that call nothing.</param>
     public ForgeModule(BytecodeModule? module)
     {
+        HandlerTables.Start();
         _module = module;
         Id = Interlocked.Increment(ref _nextId);
         Owner = ForgeLimits.Take(0, TimeSpan.Zero);
@@ -213,7 +215,8 @@ public sealed unsafe class ForgeModule : IDisposable
 
     /// <summary>Lowers every function of the module now, rather than as each is first called: what lets
     /// a script drop its bytecode, which is far bigger than what Forge runs.</summary>
-    internal void LowerAll()
+    /// <param name="dynamicEntries">The ones calls through <c>any</c> enter too, otherwise lowered when one is first made.</param>
+    internal void LowerAll(bool dynamicEntries = false)
     {
         if (_module is null)
         {
@@ -223,7 +226,7 @@ public sealed unsafe class ForgeModule : IDisposable
         FindTypes();
         foreach (BytecodeFunction function in _module.Functions.ToList())
         {
-            if (!IsDynamicEntry(function)) Prepare(function, out _);
+            if (dynamicEntries || !IsDynamicEntry(function)) Prepare(function, out _);
         }
     }
 
@@ -275,9 +278,10 @@ public sealed unsafe class ForgeModule : IDisposable
     internal BytecodeFunction? DynamicTypeMethod(string name, ulong* given)
         => _module?.DynamicTypeMethods.TryGetValue(name, out List<MethodSymbol>? entries) == true ? DynamicOverload(entries, given) : null;
 
-    /// <summary>Where a static field lives, and the width it is stored at; null when the type has no such field.</summary>
+    /// <summary>Where a static field lives (a plain struct: the first of its values), and the width it is stored at; null
+    /// when the type has no such field.</summary>
     /// <remarks>
-    /// One block per declaring type, as the interpreter has it (StaticBlock): statics are not inherited,
+    /// One block per declaring type: statics are not inherited,
     /// and a generic type's are its definition's.
     /// </remarks>
     internal ulong* StaticWord(FieldSymbol field, out FieldShape shape)
@@ -293,6 +297,10 @@ public sealed unsafe class ForgeModule : IDisposable
             var indices = new Dictionary<FieldSymbol, int>();
             var shapes = new List<FieldShape>();
             var references = new List<int>();
+            var places = new List<int>();
+
+            // A word before them all: a pointer to a struct is to the word before its values
+            int size = 1;
             foreach (FieldSymbol member in owner.Members.OfType<FieldSymbol>())
             {
                 if (!member.IsStatic)
@@ -300,20 +308,26 @@ public sealed unsafe class ForgeModule : IDisposable
                     continue;
                 }
 
-                // What holds a reference is a root: an object, a string, an array, a box, and a struct, whose static word
-                // is its object on the heap (left out, the collector freed a struct static under the script: a file's
-                // `const origin = make(...)` read another object's words once anything allocated)
+                // What holds a reference is a root: an object, a string, an array, a box, what a plain struct's own words
+                // hold, and any other struct, whose static word is its object on the heap
                 BytecodeType type = BytecodeType.Of(member.Type);
-                if (type.Kind is BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct)
+                TypeSymbol? plain = RuntimeLayout.PlainStruct(member.Type);
+                if (plain is not null)
                 {
-                    references.Add(shapes.Count);
+                    references.AddRange(ForgeStructStorage.Of(plain).References.Select(r => size + r - 1));
+                }
+                else if (type.Kind is BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct)
+                {
+                    references.Add(size);
                 }
 
                 indices[member] = shapes.Count;
                 shapes.Add(Widths.ShapeOf(type));
+                places.Add(size);
+                size += plain is null ? 1 : ForgeCells.WordsOf(RuntimeLayout.Of(plain).Bytes);
             }
 
-            var words = (ulong*)Allocate(Math.Max(shapes.Count, 1) * sizeof(ulong));
+            var words = (ulong*)Allocate(size * sizeof(ulong));
             var referenceIndices = (int*)Allocate(Math.Max(references.Count, 1) * sizeof(int));
             for (int i = 0; i < references.Count; i++)
             {
@@ -321,7 +335,7 @@ public sealed unsafe class ForgeModule : IDisposable
             }
 
             Sweeper.AddRoots(words, referenceIndices, references.Count);
-            block = ((nint)words, indices, [.. shapes]);
+            block = ((nint)words, indices, [.. shapes], [.. places]);
             _statics[owner] = block;
         }
 
@@ -331,7 +345,19 @@ public sealed unsafe class ForgeModule : IDisposable
         }
 
         shape = block.Shapes[index];
-        return (ulong*)block.Words + index;
+        return (ulong*)block.Words + block.Places[index];
+    }
+
+    /// <summary>The place of each value of a plain struct in memory (<see cref="RuntimeLayout.Values"/>), for code that keeps
+    /// them a word each.</summary>
+    internal int* PlacesOf(TypeSymbol plain)
+    {
+        if (_places.TryGetValue(plain, out nint known)) return (int*)known;
+        int[] places = [.. RuntimeLayout.Of(plain).Values()];
+        var made = (int*)Allocate(places.Length * sizeof(int));
+        for (int i = 0; i < places.Length; i++) made[i] = places[i];
+        _places[plain] = (nint)made;
+        return made;
     }
 
     /// <summary>The function a call names, or null when it has none here (an intrinsic, an extern).</summary>
@@ -374,6 +400,7 @@ public sealed unsafe class ForgeModule : IDisposable
         }
 
         _listings[function] = (count, listing);
+        ForgeCompiled.Attach(this, callee, count);
         return callee;
     }
 
@@ -586,7 +613,7 @@ public sealed unsafe class ForgeModule : IDisposable
     // The function an object of this class runs for a virtual call, found as the interpreter finds it
     // (up from the class, the first method of the same name and signature with a body), then taken in
     // the instantiation made for the class's own type arguments
-    private BytecodeFunction? Override(TypeSymbol type, MethodSymbol declared)
+    internal BytecodeFunction? Override(TypeSymbol type, MethodSymbol declared)
     {
         MethodSymbol wanted = Root(declared);
         TypeSymbol? current = type;

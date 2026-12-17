@@ -102,6 +102,9 @@ public sealed partial class Binder
             case TokenKind.DoubleLiteral:
                 literal.Type = syntax.Literal == TokenKind.FloatLiteral ? _types.Float : _types.Double;
                 literal.RealValue = Literals.Real(syntax.Text);
+
+                // What a float holds of it: `0.1f` is the same number written in an expression and kept in a variable
+                if (syntax.Literal == TokenKind.FloatLiteral) literal.RealValue = (float)literal.RealValue;
                 return literal;
 
             default:
@@ -205,7 +208,7 @@ public sealed partial class Binder
                     Field = value,
                     Type = held,
                     Span = syntax.Span,
-                    Category = ValueCategory.Variable,
+                    Category = local.IsConst ? ValueCategory.ReadOnly : ValueCategory.Variable,
                 };
             }
 

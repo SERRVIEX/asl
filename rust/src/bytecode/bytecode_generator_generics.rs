@@ -95,6 +95,13 @@ impl<'a> BytecodeGenerator<'a> {
             arguments.push(concrete);
         }
 
+        // A generic struct among them is laid out with this one, so its type is made too
+        for argument in &arguments {
+            if argument.as_aggregate().is_some_and(|a| a.is_generic_instance() && a.definition().aggregate_kind() == AggregateKind::Struct) {
+                self.instantiated_type(Some(argument));
+            }
+        }
+
         let key = format!("{}|{}", definition.qualified_name(), name);
         let instantiations = self.compilation.instantiations();
 
@@ -123,7 +130,9 @@ impl<'a> BytecodeGenerator<'a> {
         instantiated.set_is_shape(definition.is_shape());
         instantiated.set_type_arguments(arguments.clone());
         instantiated.set_type_parameters(definition.type_parameters());
-        instantiated.set_constructed_self(Some(self.types.aggregate(&definition, &arguments)));
+        let constructed = self.types.aggregate(&definition, &arguments);
+        constructed.set_constructed(&instantiated);
+        instantiated.set_constructed_self(Some(constructed));
 
         // Recorded before the members are shared, because sharing them can reach back here — a field
         // typed as the type that declares it does exactly that.
@@ -480,7 +489,7 @@ fn same_type(a: &ASLType, b: &ASLType) -> bool {
     }
 
     match (a.data(), b.data()) {
-        (ASLTypeData::Aggregate { definition: x, type_arguments: xa }, ASLTypeData::Aggregate { definition: y, type_arguments: ya }) => {
+        (ASLTypeData::Aggregate { definition: x, type_arguments: xa, .. }, ASLTypeData::Aggregate { definition: y, type_arguments: ya, .. }) => {
             x == y && same_types(xa, ya)
         }
         // Open (a whole library's bodies generated as written): a parameter is the one of its name

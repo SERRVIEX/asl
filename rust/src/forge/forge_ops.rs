@@ -337,36 +337,48 @@ macro_rules! w {
 }
 
 impl ForgeOps {
+    #[inline(never)]
     pub unsafe fn int<TOp: IIntOp, TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(TOp::r#do(w!(f, (*ip).b) as i64, w!(f, (*ip).c) as i64));
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn real<TOp: IRealOp, TFit: IFitReal>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(TOp::r#do(Self::r(w!(f, (*ip).b)), Self::r(w!(f, (*ip).c))));
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn compare_int<TTest: IIntTest, TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(if TTest::test(w!(f, (*ip).b) as i64, w!(f, (*ip).c) as i64) { 1 } else { 0 });
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn compare_real<TTest: IRealTest, TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(if TTest::test(Self::r(w!(f, (*ip).b)), Self::r(w!(f, (*ip).c))) { 1 } else { 0 });
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn branch_int<TTest: IIntTest>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        Self::branch_int_body::<TTest>(ip, f)
+    }
+
+    #[inline(always)]
+    pub unsafe fn branch_int_body<TTest: IIntTest>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         if TTest::test(w!(f, (*ip).b) as i64, w!(f, (*ip).c) as i64) { ForgeInstruction::next((*ip).taken, f) } else { ForgeInstruction::next((*ip).not_taken, f) }
     }
 
+    #[inline(never)]
     pub unsafe fn branch_real<TTest: IRealTest>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         if TTest::test(Self::r(w!(f, (*ip).b)), Self::r(w!(f, (*ip).c))) { ForgeInstruction::next((*ip).taken, f) } else { ForgeInstruction::next((*ip).not_taken, f) }
     }
 
     // The same with the second operand a constant the instruction carries (D, or Table's bits for a real
     // one): `n - 1`, `n <= 0`, `x * 0.5` read one word fewer, and their frames copy in no constant for it
+    #[inline(never)]
     pub unsafe fn int_k<TOp: IIntOp, TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::int_k_then::<TOp, TFit, Any>(ip, f)
     }
@@ -377,48 +389,73 @@ impl ForgeOps {
         N::go(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn real_k<TOp: IRealOp, TFit: IFitReal>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
-        w!(f, (*ip).a) = TFit::fit(TOp::r#do(Self::r(w!(f, (*ip).b)), Self::r((*ip).table as u64)));
+        w!(f, (*ip).a) = TFit::fit(TOp::r#do(Self::r(w!(f, (*ip).b)), Self::r((*ip).real())));
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn compare_int_k<TTest: IIntTest, TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(if TTest::test(w!(f, (*ip).b) as i64, (*ip).d as i64) { 1 } else { 0 });
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn compare_real_k<TTest: IRealTest, TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
-        w!(f, (*ip).a) = TFit::fit(if TTest::test(Self::r(w!(f, (*ip).b)), Self::r((*ip).table as u64)) { 1 } else { 0 });
+        w!(f, (*ip).a) = TFit::fit(if TTest::test(Self::r(w!(f, (*ip).b)), Self::r((*ip).real())) { 1 } else { 0 });
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn branch_int_k<TTest: IIntTest>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        Self::branch_int_k_body::<TTest>(ip, f)
+    }
+
+    #[inline(always)]
+    pub unsafe fn branch_int_k_body<TTest: IIntTest>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         if TTest::test(w!(f, (*ip).b) as i64, (*ip).d as i64) { ForgeInstruction::next((*ip).taken, f) } else { ForgeInstruction::next((*ip).not_taken, f) }
     }
 
+    #[inline(never)]
     pub unsafe fn branch_real_k<TTest: IRealTest>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
-        if TTest::test(Self::r(w!(f, (*ip).b)), Self::r((*ip).table as u64)) { ForgeInstruction::next((*ip).taken, f) } else { ForgeInstruction::next((*ip).not_taken, f) }
+        if TTest::test(Self::r(w!(f, (*ip).b)), Self::r((*ip).real())) { ForgeInstruction::next((*ip).taken, f) } else { ForgeInstruction::next((*ip).not_taken, f) }
     }
 
+    #[inline(never)]
     pub unsafe fn branch_int_k_tick<TTest: IIntTest>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        Self::branch_int_k_tick_body::<TTest>(ip, f)
+    }
+
+    #[inline(always)]
+    pub unsafe fn branch_int_k_tick_body<TTest: IIntTest>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeLimits::tick(f);
         if TTest::test(w!(f, (*ip).b) as i64, (*ip).d as i64) { (*ip).taken } else { (*ip).not_taken }
     }
 
+    #[inline(never)]
     pub unsafe fn branch_real_k_tick<TTest: IRealTest>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeLimits::tick(f);
-        if TTest::test(Self::r(w!(f, (*ip).b)), Self::r((*ip).table as u64)) { (*ip).taken } else { (*ip).not_taken }
+        if TTest::test(Self::r(w!(f, (*ip).b)), Self::r((*ip).real())) { (*ip).taken } else { (*ip).not_taken }
     }
 
+    #[inline(never)]
     pub unsafe fn branch_if(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        Self::branch_if_body(ip, f)
+    }
+
+    #[inline(always)]
+    pub unsafe fn branch_if_body(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         if w!(f, (*ip).a) != 0 { ForgeInstruction::next((*ip).taken, f) } else { ForgeInstruction::next((*ip).not_taken, f) }
     }
 
+    #[inline(never)]
     pub unsafe fn jump(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeInstruction::next((*ip).taken, f)
     }
 
     // Before a jump back to a loop's start: one tick of the script's time (ForgeLimits)
+    #[inline(never)]
     pub unsafe fn tick(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeLimits::tick(f);
         ForgeInstruction::next(ip.add(1), f)
@@ -426,26 +463,41 @@ impl ForgeOps {
 
     // The same branches with the tick in them: what a loop's back edge becomes, so counting its time
     // costs no instruction of its own (ForgeTicking)
+    #[inline(never)]
     pub unsafe fn branch_int_tick<TTest: IIntTest>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        Self::branch_int_tick_body::<TTest>(ip, f)
+    }
+
+    #[inline(always)]
+    pub unsafe fn branch_int_tick_body<TTest: IIntTest>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeLimits::tick(f);
         if TTest::test(w!(f, (*ip).b) as i64, w!(f, (*ip).c) as i64) { (*ip).taken } else { (*ip).not_taken }
     }
 
+    #[inline(never)]
     pub unsafe fn branch_real_tick<TTest: IRealTest>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeLimits::tick(f);
         if TTest::test(Self::r(w!(f, (*ip).b)), Self::r(w!(f, (*ip).c))) { (*ip).taken } else { (*ip).not_taken }
     }
 
+    #[inline(never)]
     pub unsafe fn branch_if_tick(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeLimits::tick(f);
         if w!(f, (*ip).a) != 0 { (*ip).taken } else { (*ip).not_taken }
     }
 
+    #[inline(never)]
     pub unsafe fn jump_tick(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        Self::jump_tick_body(ip, f)
+    }
+
+    #[inline(always)]
+    pub unsafe fn jump_tick_body(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeLimits::tick(f);
         (*ip).taken
     }
 
+    #[inline(never)]
     pub unsafe fn copy<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::copy_then::<TFit, Any>(ip, f)
     }
@@ -456,37 +508,44 @@ impl ForgeOps {
         N::go(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn copy_real<TFit: IFitReal>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(Self::r(w!(f, (*ip).b)));
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn negate<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit((w!(f, (*ip).b) as i64).wrapping_neg());
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn negate_real<TFit: IFitReal>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(-Self::r(w!(f, (*ip).b)));
         ForgeInstruction::next(ip.add(1), f)
     }
 
     // Conversions, by Interpreter.Convert's rules
+    #[inline(never)]
     pub unsafe fn int_to_real<TFit: IFitReal>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(w!(f, (*ip).b) as i64 as f64);
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn int_to_single<TFit: IFitReal>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit((w!(f, (*ip).b) as i64 as f32) as f64);
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn real_to_int<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(IntegerConversion::from_real(Self::r(w!(f, (*ip).b))));
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn to_bool<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(if w!(f, (*ip).b) != 0 { 1 } else { 0 });
         ForgeInstruction::next(ip.add(1), f)
@@ -495,23 +554,27 @@ impl ForgeOps {
     // Two operations as one: the first's result is used only by the second, so it is never stored.
     // Left: second(first(B, C), D). Right: second(D, first(B, C)). The same two roundings as apart: a
     // float's first result is rounded to float before the second uses it.
+    #[inline(never)]
     pub unsafe fn real_left<TFirst: IRealOp, TSecond: IRealOp, TFit: IFitReal>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let first = Self::r(TFit::fit(TFirst::r#do(Self::r(w!(f, (*ip).b)), Self::r(w!(f, (*ip).c)))));
         w!(f, (*ip).a) = TFit::fit(TSecond::r#do(first, Self::r(w!(f, (*ip).d))));
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn real_right<TFirst: IRealOp, TSecond: IRealOp, TFit: IFitReal>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let first = Self::r(TFit::fit(TFirst::r#do(Self::r(w!(f, (*ip).b)), Self::r(w!(f, (*ip).c)))));
         w!(f, (*ip).a) = TFit::fit(TSecond::r#do(Self::r(w!(f, (*ip).d)), first));
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn int_left<TFirst: IIntOp, TSecond: IIntOp, TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(TSecond::r#do(TFirst::r#do(w!(f, (*ip).b) as i64, w!(f, (*ip).c) as i64), w!(f, (*ip).d) as i64));
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn int_right<TFirst: IIntOp, TSecond: IIntOp, TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(TSecond::r#do(w!(f, (*ip).d) as i64, TFirst::r#do(w!(f, (*ip).b) as i64, w!(f, (*ip).c) as i64)));
         ForgeInstruction::next(ip.add(1), f)
@@ -520,6 +583,7 @@ impl ForgeOps {
     // Division and remainder: a zero divisor is a fault Forge does not raise itself — it marks
     // the frame (word 1) and stops, and the call is run again on the interpreter, which raises it. A
     // function lowered here touches nothing but its own frame, so running it again changes nothing.
+    #[inline(never)]
     pub unsafe fn int_checked<TOp: IIntOp, TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let divisor = w!(f, (*ip).c) as i64;
         if divisor == 0 {
@@ -530,11 +594,13 @@ impl ForgeOps {
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn not_bool<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(if w!(f, (*ip).b) == 0 { 1 } else { 0 });
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn complement<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(!(w!(f, (*ip).b) as i64));
         ForgeInstruction::next(ip.add(1), f)
@@ -542,6 +608,7 @@ impl ForgeOps {
 
     // Arrays: a heap block, its header (Sweeper: kind, element width, whether they are references),
     // its length, then the elements. A handle is the block's address; null is 0.
+    #[inline(never)]
     pub unsafe fn new_array<TElement: IElement>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let length = w!(f, (*ip).b) as i64;
         if length < 0 || length > i32::MAX as i64 {
@@ -555,6 +622,7 @@ impl ForgeOps {
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn load_element<TElement: IElement, TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::load_element_then::<TElement, TFit, Any>(ip, f)
     }
@@ -575,6 +643,7 @@ impl ForgeOps {
         N::go(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn store_element<TElement: IElement>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::store_element_then::<TElement, Any>(ip, f)
     }
@@ -595,6 +664,7 @@ impl ForgeOps {
         N::go(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn array_length<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::array_length_then::<TFit, Any>(ip, f)
     }
@@ -611,6 +681,7 @@ impl ForgeOps {
     }
 
     // A switch over cases close together: [lowest case][how many][target per value from the lowest]
+    #[inline(never)]
     pub unsafe fn switch_dense(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let table = (*ip).table;
         let at = (w!(f, (*ip).b) as i64).wrapping_sub(*table) as u64;
@@ -618,6 +689,7 @@ impl ForgeOps {
     }
 
     // A switch over cases far apart: [how many][case, target]..., sorted by case, found by halving
+    #[inline(never)]
     pub unsafe fn switch_sparse(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let table = (*ip).table;
         let value = w!(f, (*ip).b) as i64;
@@ -640,6 +712,7 @@ impl ForgeOps {
         (*ip).not_taken
     }
 
+    #[inline(never)]
     pub unsafe fn call<TFit: IFitInt, TArguments: IArguments>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut next = std::ptr::null_mut();
         let g = Self::called_with::<TArguments>(ip, f, &mut next);
@@ -650,6 +723,7 @@ impl ForgeOps {
         next
     }
 
+    #[inline(never)]
     pub unsafe fn call_real<TFit: IFitReal, TArguments: IArguments>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut next = std::ptr::null_mut();
         let g = Self::called_with::<TArguments>(ip, f, &mut next);
@@ -662,6 +736,7 @@ impl ForgeOps {
 
     // Delegates: a heap block of their own kind, [header: its delegate type's id][target, or null][the
     // callee's descriptor]. B is the target's word (C: whether there is one), D the type, Table the callee.
+    #[inline(never)]
     pub unsafe fn new_delegate(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let made = Sweeper::allocate(f, 3, Sweeper::header(Sweeper::KIND_DELEGATE, (*ip).d as u32 as u64));
         *made.add(1) = if (*ip).c != 0 { w!(f, (*ip).b) } else { 0 };
@@ -682,16 +757,19 @@ impl ForgeOps {
                 && *a.add(2) == *b.add(2))
     }
 
+    #[inline(never)]
     pub unsafe fn delegate_equal(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = if Self::same_delegate(w!(f, (*ip).b) as *mut u64, w!(f, (*ip).c) as *mut u64) { 1 } else { 0 };
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn delegate_not_equal(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = if Self::same_delegate(w!(f, (*ip).b) as *mut u64, w!(f, (*ip).c) as *mut u64) { 0 } else { 1 };
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn adapt_delegate(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let value = w!(f, (*ip).b) as *mut u64;
         if value.is_null() {
@@ -706,6 +784,7 @@ impl ForgeOps {
         Self::new_delegate(ip, f)
     }
 
+    #[inline(never)]
     pub unsafe fn call_delegate<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut next = std::ptr::null_mut();
         let g = Self::called_through(ip, f, &mut next);
@@ -716,6 +795,7 @@ impl ForgeOps {
         next
     }
 
+    #[inline(never)]
     pub unsafe fn call_delegate_real<TFit: IFitReal>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut next = std::ptr::null_mut();
         let g = Self::called_through(ip, f, &mut next);
@@ -727,6 +807,7 @@ impl ForgeOps {
     }
 
     // A value made text (`"" + value`): its class's own ToString, as CallOverride; a null is no call, its text "null"
+    #[inline(never)]
     pub unsafe fn text_override(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let site = (*ip).table as *mut ForgeCallSite;
         if w!(f, *ForgeCallSite::arguments(site)) == 0 { ip.add(1) } else { Self::call_override::<Whole>(ip, f) }
@@ -735,6 +816,7 @@ impl ForgeOps {
     // A virtual call to a method the runtime also implements (ToString, Equals, GetHashCode): an object
     // whose class overrides it runs the override and skips the next instruction; anything else (a
     // string, an array, a class that does not override it) falls through to the next, the runtime's own
+    #[inline(never)]
     pub unsafe fn call_override<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let site = (*ip).table as *mut ForgeCallSite;
         let receiver = w!(f, *ForgeCallSite::arguments(site)) as *mut u64;
@@ -766,12 +848,14 @@ impl ForgeOps {
     }
 
     // Control at a point the compiler proved it never reaches: the interpreter's fault
+    #[inline(never)]
     pub unsafe fn unreachable(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         ForgeExceptions::raise(ip, f, "System.InvalidOperationException", "control reached an unreachable point")
     }
 
     // Objects: a heap block, its header (Sweeper: kind and class id, ForgeTypes), then a word per
     // field in RuntimeLayout's order. C is the word count, D the class id.
+    #[inline(never)]
     pub unsafe fn new_object(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let block = Sweeper::allocate(f, (*ip).c as i64, Sweeper::header(Sweeper::KIND_OBJECT, (*ip).d as u64));
         w!(f, (*ip).a) = block as u64;
@@ -779,6 +863,7 @@ impl ForgeOps {
     }
 
     // A field: C is its word in the object (1 + its index). A null object is a fault.
+    #[inline(never)]
     pub unsafe fn load_field<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::load_field_then::<TFit, Any>(ip, f)
     }
@@ -794,6 +879,30 @@ impl ForgeOps {
         N::go(ip.add(1), f)
     }
 
+    // The same of a field that takes less than a word, in a plain struct: C the bytes to it
+    #[inline(never)]
+    pub unsafe fn load_cell<TElement: IElement, TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        let target = w!(f, (*ip).b) as *mut u8;
+        if target.is_null() {
+            return Self::read_through_null(ip, f);
+        }
+
+        w!(f, (*ip).a) = TFit::fit(TElement::load(target.offset((*ip).c as isize), 0) as i64);
+        ForgeInstruction::next(ip.add(1), f)
+    }
+
+    #[inline(never)]
+    pub unsafe fn store_cell<TElement: IElement>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        let target = w!(f, (*ip).b) as *mut u8;
+        if target.is_null() {
+            return Self::read_through_null(ip, f);
+        }
+
+        TElement::store(target.offset((*ip).c as isize), 0, w!(f, (*ip).d));
+        ForgeInstruction::next(ip.add(1), f)
+    }
+
+    #[inline(never)]
     pub unsafe fn load_field_real<TFit: IFitReal>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let target = w!(f, (*ip).b) as *mut u64;
         if target.is_null() {
@@ -805,6 +914,7 @@ impl ForgeOps {
     }
 
     // Stores narrow to the field's type, as the interpreter's instance writes do; D is the value's word
+    #[inline(never)]
     pub unsafe fn store_field<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         Self::store_field_then::<TFit, Any>(ip, f)
     }
@@ -820,6 +930,7 @@ impl ForgeOps {
         N::go(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn store_field_real<TFit: IFitReal>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let target = w!(f, (*ip).b) as *mut u64;
         if target.is_null() {
@@ -833,11 +944,13 @@ impl ForgeOps {
     // Exceptions: a landing pad reads what was caught; a throw inside a try goes to its catch (Taken);
     // a throw with no catch here, or a rethrow, leaves the frame. Throwing null throws the runtime's
     // "an exception with no value", as the interpreter does.
+    #[inline(never)]
     pub unsafe fn landing(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = *f.add(ForgeStack::EXCEPTION_WORD);
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn throw_out(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut thrown = w!(f, (*ip).b) as *mut u64;
         if thrown.is_null() {
@@ -848,6 +961,7 @@ impl ForgeOps {
         std::ptr::null_mut()
     }
 
+    #[inline(never)]
     pub unsafe fn throw_to(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut thrown = w!(f, (*ip).b) as *mut u64;
         if thrown.is_null() {
@@ -858,6 +972,7 @@ impl ForgeOps {
         (*ip).taken
     }
 
+    #[inline(never)]
     pub unsafe fn rethrow(_ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         let mut thrown = *f.add(ForgeStack::EXCEPTION_WORD) as *mut u64;
         if thrown.is_null() {
@@ -869,32 +984,48 @@ impl ForgeOps {
     }
 
     // A static field: Table is its word in the module's block for its type
+    #[inline(never)]
     pub unsafe fn load_static<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(*((*ip).table as *mut i64));
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn load_static_real<TFit: IFitReal>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         w!(f, (*ip).a) = TFit::fit(Self::r(*((*ip).table as *mut u64)));
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn store_static<TFit: IFitInt>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         *((*ip).table as *mut u64) = TFit::fit(w!(f, (*ip).d) as i64);
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn store_static_real<TFit: IFitReal>(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         *((*ip).table as *mut u64) = TFit::fit(Self::r(w!(f, (*ip).d)));
         ForgeInstruction::next(ip.add(1), f)
     }
 
+    #[inline(never)]
     pub unsafe fn r#return(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        Self::return_body(ip, f)
+    }
+
+    #[inline(always)]
+    pub unsafe fn return_body(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
         *f = w!(f, (*ip).a);
         std::ptr::null_mut()
     }
 
-    pub unsafe fn return_nothing(_ip: *mut ForgeInstruction, _f: *mut u64) -> *mut ForgeInstruction {
+    #[inline(never)]
+    pub unsafe fn return_nothing(ip: *mut ForgeInstruction, f: *mut u64) -> *mut ForgeInstruction {
+        Self::return_nothing_body(ip, f)
+    }
+
+    #[inline(always)]
+    pub unsafe fn return_nothing_body(_ip: *mut ForgeInstruction, _f: *mut u64) -> *mut ForgeInstruction {
         std::ptr::null_mut()
     }
 

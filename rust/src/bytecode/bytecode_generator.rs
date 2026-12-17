@@ -71,6 +71,10 @@ pub struct BytecodeGenerator<'a> {
     // (each pass works on its one function alone) before anything reads them
     pub(crate) optimise_later: Option<Vec<FunctionRef>>,
 
+    // ---- BytecodeGeneratorArguments.cs ----
+    // Whether a method changes nothing but its own locals and what it makes; None while that is being found out
+    pub(crate) changes_nothing: HashMap<MethodSymbol, Option<bool>>,
+
     // ---- BytecodeGeneratorAsync.cs ----
     pub(crate) async_: Option<AsyncInfo>,
 
@@ -189,6 +193,7 @@ impl<'a> BytecodeGenerator<'a> {
             continue_targets: Vec::new(),
             captured_self: None,
             optimise_later: None,
+            changes_nothing: HashMap::new(),
             async_: None,
             dynamic_indices: false,
             dynamic_names: NetSet::new(),

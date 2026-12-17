@@ -126,6 +126,12 @@ public sealed partial class BytecodeGenerator
             name.Append('<').Append(concrete).Append('>');
         }
 
+        // A generic struct among them is laid out with this one, so its type is made too
+        foreach (ASLType argument in arguments)
+        {
+            if (argument is AggregateType { Definition.AggregateKind: AggregateKind.Struct, TypeArguments.Count: > 0 }) InstantiatedType(argument);
+        }
+
         string key = definition.QualifiedName + "|" + name;
 
         // The very same arguments: another live script's `Point` is written alike and is another type

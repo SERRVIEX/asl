@@ -64,7 +64,8 @@ public class ForgeRegisterTests
         int local = Add(first, Op.Add, BytecodeType.Int);
         int other = Add(first, Op.Add, BytecodeType.Int, local);
         int after = Add(next, Op.Add, BytecodeType.Int, across);
-        int[] words = ForgeRegisters.Allocate(function, types, out int count);
+        int real = Add(next, Op.Load, new BytecodeType(BytecodeTypeKind.F32));
+        (int[] words, int count, int floatsAt, int floats) = ForgeRegisters.Allocate(function, types);
 
         Assert.NotEqual(words[local], words[other]); // simultaneous input and result
         Assert.Equal(words[local], words[after]); // dead at the block boundary
@@ -72,6 +73,8 @@ public class ForgeRegisterTests
         {
             Assert.Single(words, word => word == words[pinned]);
         }
-        Assert.Equal(5, count);
+
+        Assert.Equal((words[real], 1), (floatsAt, floats)); // a float shares no word with a whole number
+        Assert.Equal(6, count);
     }
 }
