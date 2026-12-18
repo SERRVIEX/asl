@@ -58,21 +58,6 @@ internal static unsafe class ForgeCalls
         return thrown;
     }
 
-    /// <summary>A delegate's callee and its arguments' words: a carried target goes first.</summary>
-    public static ForgeCallee* Through(ulong* made, ReadOnlySpan<ulong> arguments, out ulong[] words)
-    {
-        var callee = (ForgeCallee*)made[2];
-        bool carried = made[1] != 0;
-        words = new ulong[arguments.Length + (carried ? 1 : 0)];
-        if (carried)
-        {
-            words[0] = made[1];
-        }
-
-        arguments.CopyTo(words.AsSpan(carried ? 1 : 0));
-        return callee;
-    }
-
     private static ulong* Run(ForgeCallee* callee, ReadOnlySpan<ulong> arguments, out ulong result, bool outermost)
     {
         result = 0;

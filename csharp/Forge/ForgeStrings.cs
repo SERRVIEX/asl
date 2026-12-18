@@ -1,11 +1,13 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 
 namespace ASL.Forge;
 
 using System.Runtime.CompilerServices;
 using System.Text;
+using ASL.Runtime;
 
 /// <summary>Strings on ASL's heap: immutable UTF-16, as the interpreter's are, so every rule matches.</summary>
 /// <remarks>
@@ -144,6 +146,18 @@ internal static unsafe class ForgeStrings
         ulong* made = Reserve(frame, width);
         WriteDecimal(new Span<char>(made + 2, width), value);
         Finish(made, width);
+        return made;
+    }
+
+    /// <summary>Writes a real to the Forge heap without an intermediate managed string.</summary>
+    public static ulong* OfReal<T>(ulong* frame, T value) where T : struct, IFloatingPointIeee754<T>
+    {
+        // Up to 17 significant digits plus the sign, decimal point, exponent or trailing .0.
+        Span<char> buffer = stackalloc char[32];
+        ReadOnlySpan<char> text = RuntimeRules.FormatReal(value, buffer);
+        ulong* made = Reserve(frame, text.Length);
+        text.CopyTo(new Span<char>(made + 2, text.Length));
+        Finish(made, text.Length);
         return made;
     }
 

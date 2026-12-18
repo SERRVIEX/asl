@@ -29,8 +29,10 @@ public sealed class HostFunctions
 {
     private readonly Dictionary<string, int> _bound = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Name, int Arity), int> _overloads = [];
-    private readonly List<HostFunction> _functions = [];
+    private readonly List<Entry> _functions = [];
     private object? _identity;
+
+    internal readonly record struct Entry(HostFunction Function, bool Borrowed);
 
     // The token identifies this table and its set of names and arities. A site keeps neither
     // the context nor a delegate alive when a host replaces its bindings.
@@ -61,11 +63,21 @@ public sealed class HostFunctions
     public void Bind(string qualifiedName, int arity, HostFunction implementation)
         => Bind(_overloads, (qualifiedName, arity), implementation);
 
+    /// <summary>Binds a synchronous function that borrows its exact-length argument array for this call.</summary>
+    /// <remarks>Copy any values you need later. The runtime can clear and reuse the array as soon as the function returns.</remarks>
+    public void BindBorrowed(string qualifiedName, HostFunction implementation)
+        => Bind(_bound, qualifiedName, implementation, borrowed: true);
+
+    /// <summary>Binds one overload with a borrowed argument array, counting the receiver in the arity.</summary>
+    /// <remarks>Copy any values you need later. The runtime can clear and reuse the array as soon as the function returns.</remarks>
+    public void BindBorrowed(string qualifiedName, int arity, HostFunction implementation)
+        => Bind(_overloads, (qualifiedName, arity), implementation, borrowed: true);
+
     /// <summary>Finds a function.</summary>
     /// <param name="qualifiedName">The method's qualified name.</param>
     /// <returns>What it does, or null when nothing bound it.</returns>
     public HostFunction? Find(string qualifiedName)
-        => _bound.TryGetValue(qualifiedName, out int slot) ? _functions[slot] : null;
+        => _bound.TryGetValue(qualifiedName, out int slot) ? _functions[slot].Function : null;
 
     /// <summary>Finds the one of that name taking this many arguments.</summary>
     /// <param name="qualifiedName">The method's qualified name.</param>
@@ -76,10 +88,10 @@ public sealed class HostFunctions
     /// name it knows is unique keeps working without saying how many arguments it takes.
     /// </remarks>
     public HostFunction? Find(string qualifiedName, int arity)
-        => TrySlot(qualifiedName, arity, out int slot) ? _functions[slot] : null;
+        => TrySlot(qualifiedName, arity, out int slot) ? _functions[slot].Function : null;
 
     /// <summary>Resolves a fixed call site against the current host and overload set.</summary>
-    internal HostFunction? Resolve(string name, int arity, ref Binding binding)
+    internal Entry? Resolve(string name, int arity, ref Binding binding)
     {
         if (_identity is null || binding.Identity != _identity)
         {
@@ -92,17 +104,18 @@ public sealed class HostFunctions
     private bool TrySlot(string name, int arity, out int slot)
         => _overloads.TryGetValue((name, arity), out slot) || _bound.TryGetValue(name, out slot);
 
-    private void Bind<TKey>(Dictionary<TKey, int> slots, TKey key, HostFunction implementation) where TKey : notnull
+    private void Bind<TKey>(Dictionary<TKey, int> slots, TKey key, HostFunction implementation, bool borrowed = false) where TKey : notnull
     {
+        var entry = new Entry(implementation, borrowed);
         if (slots.TryGetValue(key, out int slot))
         {
-            _functions[slot] = implementation;
+            _functions[slot] = entry;
             return;
         }
 
         // A new overload can take precedence over a name-only binding at an existing site.
         slots.Add(key, _functions.Count);
-        _functions.Add(implementation);
+        _functions.Add(entry);
         _identity = null;
     }
 

@@ -25,6 +25,10 @@ using ASL.Semantics;
 /// </remarks>
 internal static unsafe class ForgeValues
 {
+    private const int MaxCachedUnits = 128;
+    private const int TextBuckets = 32;
+    private const int BucketSize = 4;
+
     /// <summary>A block as a host function's value; false for a kind that cannot cross.</summary>
     /// <param name="block">The block.</param>
     /// <param name="value">The value.</param>
@@ -48,7 +52,9 @@ internal static unsafe class ForgeValues
 
         if (kind == Sweeper.KindString)
         {
-            value = Value.Ref(new ScriptString(ForgeStrings.Span(block).ToString()));
+            value = Value.Ref(owner > 0 && ForgeStrings.Span(block).Length <= MaxCachedUnits
+                ? CachedText(block, owner).Wrapped
+                : new ScriptString(ForgeStrings.Span(block).ToString()));
             return true;
         }
 
@@ -307,12 +313,40 @@ internal static unsafe class ForgeValues
         ulong kind = Sweeper.KindOf(*block);
         return kind switch
         {
+            Sweeper.KindString when script is { Owner: > 0 } && ForgeStrings.Span(block).Length <= MaxCachedUnits
+                => CachedText(block, script.Owner).Text,
             Sweeper.KindString => ForgeStrings.Span(block).ToString(),
             Sweeper.KindForeign => ForgeForeign.Target(block),
             Sweeper.KindBox => ForgeCasts.ValueOf(block),
             Sweeper.KindArray => ArrayOf(block, null, script),
             _ => new ForgeInstance(block, script),
         };
+    }
+
+    // A block address may be reused after a collection. Compare the full UTF-16 contents and retain
+    // only immutable managed copies. Moving hits to the front protects hot keys from one-off strings.
+    private static ref HostText CachedText(ulong* block, int owner)
+    {
+        HostText[] entries = ForgeLimits.HostTextFor(owner) ??= new HostText[TextBuckets * BucketSize];
+        ReadOnlySpan<char> text = ForgeStrings.Span(block);
+        int first = (ForgeStrings.Hash(block) & (TextBuckets - 1)) * BucketSize;
+        int slot = first;
+        while (slot < first + BucketSize && entries[slot].Text is { } candidate)
+        {
+            if (text.SequenceEqual(candidate.AsSpan()))
+            {
+                if (slot == first) return ref entries[first];
+                break;
+            }
+            slot++;
+        }
+
+        HostText entry = slot < first + BucketSize && entries[slot].Text is not null
+            ? entries[slot]
+            : new HostText(text.ToString());
+        for (int i = Math.Min(slot, first + BucketSize - 1); i > first; i--) entries[i] = entries[i - 1];
+        entries[first] = entry;
+        return ref entries[first];
     }
 
     /// <summary>Whether a block is an object of exactly this class (a struct made from a generic one, of that generic).</summary>
@@ -726,5 +760,16 @@ internal static unsafe class ForgeValues
 
             ForgeCells.Write(made, place, layout.References[i] ? (ulong)Made(f, field) : (ulong)field.Bits);
         }
+    }
+
+    // Plain Call results need only the text. A native argument or callback result also needs a wrapper.
+    internal struct HostText
+    {
+        private ScriptString? _wrapped;
+        public readonly string Text;
+
+        public ScriptString Wrapped => _wrapped ??= new ScriptString(Text);
+
+        public HostText(string text) => Text = text;
     }
 }

@@ -44,6 +44,7 @@ internal static unsafe class ForgeLimits
         public readonly long[] Live = new long[PageSize];
         public readonly long[] Since = new long[PageSize];
         public readonly int[] Cancelled = new int[PageSize];
+        public readonly ForgeValues.HostText[]?[] HostText = new ForgeValues.HostText[PageSize][];
     }
 
     private static readonly OwnerPage?[] Pages = MakePages();
@@ -118,11 +119,15 @@ internal static unsafe class ForgeLimits
         state.Limit[index] = 0;
         state.TimeLimit[index] = 0;
         state.Cancelled[index] = 0;
+        state.HostText[index] = null;
         lock (FreeOwners)
         {
             FreeOwners.Push(owner);
         }
     }
+
+    /// <summary>Short host strings live only as long as the script that passed them.</summary>
+    internal static ref ForgeValues.HostText[]? HostTextFor(int owner) => ref Page(owner).HostText[owner & PageMask];
 
     /// <summary>Asks an owner's running code to stop at its next tick.</summary>
     public static void Cancel(int owner) => Volatile.Write(ref Page(owner).Cancelled[owner & PageMask], 1);

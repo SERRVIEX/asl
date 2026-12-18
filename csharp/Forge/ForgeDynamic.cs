@@ -212,14 +212,21 @@ internal static unsafe class ForgeDynamic
         if ((info & ForgeCasts.BoxTag) != ForgeCasts.BoxTag)
         {
             TypeSymbol type = ForgeTypes.TypeOf((int)info);
-            string? name = type.Members.OfType<EnumMemberSymbol>().FirstOrDefault(m => m.Value == (long)word)?.Name;
-            return name is null ? ForgeStrings.OfLong(f, (long)word) : ForgeStrings.Make(f, name);
+            foreach (Symbol member in type.Members)
+            {
+                if (member is EnumMemberSymbol item && item.Value == (long)word)
+                {
+                    return ForgeStrings.Make(f, item.Name);
+                }
+            }
+
+            return ForgeStrings.OfLong(f, (long)word);
         }
         return (BytecodeTypeKind)(info & 0xFF) switch
         {
             BytecodeTypeKind.I1 => ForgeStrings.Make(f, word != 0 ? "true" : "false"),
-            BytecodeTypeKind.F64 => ForgeStrings.Make(f, RuntimeRules.TextOfReal(BitConverter.Int64BitsToDouble((long)word))),
-            BytecodeTypeKind.F32 => ForgeStrings.Make(f, RuntimeRules.TextOfSingle((float)BitConverter.Int64BitsToDouble((long)word))),
+            BytecodeTypeKind.F64 => ForgeStrings.OfReal(f, BitConverter.Int64BitsToDouble((long)word)),
+            BytecodeTypeKind.F32 => ForgeStrings.OfReal(f, (float)BitConverter.Int64BitsToDouble((long)word)),
             _ => ForgeStrings.OfLong(f, (long)word),
         };
     }

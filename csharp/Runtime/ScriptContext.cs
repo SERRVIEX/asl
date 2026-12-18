@@ -42,6 +42,11 @@ public abstract class ScriptContext
     /// </remarks>
     public abstract Value Invoke(ScriptObject? callable, params Value[] arguments);
 
+    /// <summary>Invokes a callback with arguments borrowed for this call. Forge reads them directly from the span.</summary>
+    /// <remarks>Use this to pass a slice of a native's arguments or a short collection expression without a params array.</remarks>
+    public virtual Value InvokeSpan(ScriptObject? callable, ReadOnlySpan<Value> arguments)
+        => Invoke(callable, arguments.ToArray());
+
     /// <summary>A new object of a type the script declared.</summary>
     /// <param name="qualifiedName">The type's name.</param>
     /// <returns>The object, or null when nothing declares that name.</returns>

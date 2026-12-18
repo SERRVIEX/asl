@@ -6,6 +6,7 @@ using System.Linq;
 namespace ASL.Runtime;
 
 using System.Globalization;
+using System.Numerics;
 using ASL.Semantics;
 
 /// <summary>The rules every engine keeps the same: what a type test passes, how a real prints, what a
@@ -60,38 +61,26 @@ internal static class RuntimeRules
         _ => "System.InvalidOperationException",
     };
 
-    /// <summary>A real, printed the way the language prints one.</summary>
-    /// <param name="value">The real.</param>
-    /// <returns>Its text.</returns>
+    /// <summary>Formats a float or double at its own precision, independent of the host culture.</summary>
     /// <remarks>
-    /// A whole number keeps a trailing zero, so <c>1.0</c> reads as a real and not as an int — which
-    /// is the difference between a value a reader can tell the type of and one they cannot. The three
-    /// that are not numbers are written <c>NaN</c>, <c>Infinity</c> and <c>-Infinity</c>, the names
-    /// <c>double.parse</c> reads back.
+    /// The invariant round-trip format preserves signed zero, NaN and infinities. A finite whole
+    /// number needs a decimal point unless the exponent already identifies it as a real.
     /// </remarks>
-    internal static string TextOfReal(double value)
+    internal static ReadOnlySpan<char> FormatReal<T>(T value, Span<char> buffer) where T : struct, IFloatingPointIeee754<T>
     {
-        if (double.IsNaN(value))
+        if (!value.TryFormat(buffer[..^2], out int length, "R", CultureInfo.InvariantCulture))
         {
-            return "NaN";
+            throw new ArgumentException("Insufficient room to format a real.", nameof(buffer));
         }
 
-        if (double.IsPositiveInfinity(value))
+        if (T.IsFinite(value) && !buffer[..length].ContainsAny('.', 'E'))
         {
-            return "Infinity";
+            buffer[length++] = '.';
+            buffer[length++] = '0';
         }
 
-        if (double.IsNegativeInfinity(value))
-        {
-            return "-Infinity";
-        }
-
-        return Pointed(value.ToString("R", CultureInfo.InvariantCulture));
+        return buffer[..length];
     }
-
-    /// <summary>A float as text: its own shortest digits (0.33333334), not the double it widens to.</summary>
-    internal static string TextOfSingle(float value)
-        => float.IsFinite(value) ? Pointed(value.ToString("R", CultureInfo.InvariantCulture)) : TextOfReal(value);
 
     // A delegate type's parameters and result, as text, its type arguments put in (null: an open generic)
     private static string? Frame(TypeSymbol type) => Frames.GetOrAdd(type, static delegateType =>
@@ -132,13 +121,5 @@ internal static class RuntimeRules
         }
 
         return false;
-    }
-
-    private static string Pointed(string text)
-    {
-        return text.Contains('.', StringComparison.Ordinal)
-            || text.Contains('E', StringComparison.Ordinal)
-                ? text
-                : text + ".0";
     }
 }

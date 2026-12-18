@@ -99,6 +99,22 @@ public abstract partial class ASLScript : IDisposable
         return this;
     }
 
+    /// <summary>Binds a synchronous native that borrows its exact-length argument array for this call.</summary>
+    /// <remarks>Copy any values you need later. The runtime can clear and reuse the array as soon as the function returns.</remarks>
+    public ASLScript BindBorrowed(string qualifiedName, HostFunction body)
+    {
+        Host.BindBorrowed(qualifiedName, body);
+        return this;
+    }
+
+    /// <summary>Binds one overload with a borrowed argument array, counting the receiver in the arity.</summary>
+    /// <remarks>Copy any values you need later. The runtime can clear and reuse the array as soon as the function returns.</remarks>
+    public ASLScript BindBorrowed(string qualifiedName, int arity, HostFunction body)
+    {
+        Host.BindBorrowed(qualifiedName, arity, body);
+        return this;
+    }
+
     /// <summary>Asks the script's running code to stop, from any thread: what is running ends with an
     /// <see cref="ASLLimitException"/> (<see cref="ASLLimit.Cancelled"/>) within a few microseconds.</summary>
     public virtual void Cancel()

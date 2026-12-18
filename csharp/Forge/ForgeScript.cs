@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 
 namespace ASL.Forge;
@@ -24,13 +25,17 @@ internal sealed unsafe class ForgeScript : ASLScript
     // The program it was made from with others (they share its compilation and bytecode), or null when alone
     private readonly ASLProgram? _program;
 
+    // Shared by this script's instances under ForgeGate. Cache only metadata and omitted literals.
+    private Dictionary<(TypeSymbol Type, string Name, int Arity), BytecodeFunction>? _methods;
+    private Dictionary<(TypeSymbol? Type, string Name, int Count, int First),
+        (BytecodeFunction Function, object?[] Defaults)>? _defaults;
+
     /// <inheritdoc/>
     public override ScriptContext Context => _context;
 
     /// <summary>The module the script is lowered in.</summary>
     internal ForgeModule Lowered => _forge;
 
-    /// <summary>A function by name and arity, or null.</summary>
     /// <summary>The owner its objects are held under, and whether it is gone.</summary>
     internal int Owner => _forge.Owner;
 
@@ -130,9 +135,9 @@ internal sealed unsafe class ForgeScript : ASLScript
     {
         using ForgeGate.Hold gate = ForgeGate.Enter();
         object?[] passed = arguments ?? [];
-        (BytecodeFunction function, object?[] full) = WithDefaults(arity => Find(qualifiedName, arity), passed, 0)
+        (BytecodeFunction function, object?[] defaults) = WithDefaults(qualifiedName, passed.Length, 0)
             ?? throw new ArgumentException($"the script has no '{qualifiedName}' taking {passed.Length} argument{(passed.Length == 1 ? "" : "s")}", nameof(qualifiedName));
-        return Invoke(function, null, full);
+        return Invoke(function, null, passed, defaults);
     }
 
     /// <inheritdoc/>
@@ -249,9 +254,9 @@ internal sealed unsafe class ForgeScript : ASLScript
         }
 
         // A constructor is a method named after its type, taking its object first
-        if (WithDefaults(arity => Find(type.QualifiedName + "." + type.Name, arity), passed, 1) is var (constructor, full))
+        if (WithDefaults(type.QualifiedName + "." + type.Name, passed.Length, 1) is var (constructor, defaults))
         {
-            Invoke(constructor, instance, full);
+            Invoke(constructor, instance, passed, defaults);
         }
         else if (passed.Length > 0)
         {
@@ -269,45 +274,87 @@ internal sealed unsafe class ForgeScript : ASLScript
 
     internal BytecodeFunction? FindFunction(string qualifiedName, int arity) => Find(qualifiedName, arity);
 
-    /// <summary>The function a host call with these arguments runs, and all the arguments it takes: the one taking
-    /// exactly as many, else one whose parameters past them all have a default the host can give (a literal, or none
-    /// for a <c>...rest</c>), those filled in. Null when there is neither.</summary>
-    /// <param name="find">The function taking so many arguments (its object counted), or null.</param>
-    /// <param name="passed">What the host passed.</param>
-    /// <param name="first">1 for a method or constructor, whose object comes first; else 0.</param>
-    internal static (BytecodeFunction Function, object?[] Arguments)? WithDefaults(Func<int, BytecodeFunction?> find, object?[] passed, int first)
+    /// <summary>Finds the nearest declaration, matching the full method name even for a generic type.</summary>
+    internal BytecodeFunction? FindMethod(TypeSymbol? type, string member, int arity)
     {
-        if (find(passed.Length + first) is { } exact)
+        if (type is null)
         {
-            return (exact, passed);
+            return null;
+        }
+
+        var key = (type, member, arity);
+        if (_methods != null && _methods.TryGetValue(key, out BytecodeFunction? cached))
+        {
+            return cached;
+        }
+
+        for (TypeSymbol? at = type; at is not null; at = at.BaseSymbol)
+        {
+            // A generic's instantiation keeps its methods under the generic's name, the type's arguments last:
+            // `List<int>`'s get is `List.get<int>`
+            string name = at.InstantiatedFrom is { } generic && at.QualifiedName.StartsWith(generic.QualifiedName, StringComparison.Ordinal)
+                ? generic.QualifiedName + "." + member + at.QualifiedName[generic.QualifiedName.Length..]
+                : at.QualifiedName + "." + member;
+            foreach (BytecodeFunction function in Module.Functions)
+            {
+                if (function.Name == name && function.ParameterTypes.Count == arity)
+                {
+                    (_methods ??= new())[key] = function;
+                    return function;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Prefers an exact arity, then the shortest suffix of literal defaults or empty rest arguments.</summary>
+    /// <param name="name">The qualified function name or instance member.</param>
+    /// <param name="count">Number of arguments supplied by the host.</param>
+    /// <param name="first">1 for a method or constructor whose object comes first, otherwise 0.</param>
+    /// <param name="type">The type for virtual lookup. Constructors use their qualified name.</param>
+    internal (BytecodeFunction Function, object?[] Defaults)? WithDefaults(string name, int count, int first, TypeSymbol? type = null)
+    {
+        BytecodeFunction? Lookup(int arity) => type is null ? Find(name, arity) : FindMethod(type, name, arity);
+
+        // Remember only successful resolutions. A failed overload search can visit up to 16 arities.
+        var key = (type, name, count, first);
+        if (_defaults != null && _defaults.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        if (Lookup(count + first) is { } exact)
+        {
+            return (exact, []);
         }
 
         for (int more = 1; more <= 16; more++)
         {
-            if (find(passed.Length + first + more) is not { Symbol.Parameters: { } parameters } function)
+            if (Lookup(count + first + more) is not { Symbol.Parameters: { } parameters } function || parameters.Count < count + more)
             {
                 continue;
             }
 
-            var full = new object?[passed.Length + more];
-            Array.Copy(passed, full, passed.Length);
+            var defaults = new object?[more];
             bool given = true;
-            for (int i = passed.Length; i < full.Length && given; i++)
+            for (int i = 0; i < more && given; i++)
             {
-                ParameterSymbol parameter = parameters[i];
+                ParameterSymbol parameter = parameters[count + i];
                 if (parameter.IsVarargs)
                 {
-                    full[i] = Array.Empty<object>();
+                    defaults[i] = Array.Empty<object>();
                 }
                 else
                 {
-                    given = parameter.DefaultValue is { } fallback && Constant(fallback, out full[i]);
+                    given = parameter.DefaultValue is { } fallback && Constant(fallback, out defaults[i]);
                 }
             }
 
             if (given)
             {
-                return (function, full);
+                (_defaults ??= new())[key] = (function, defaults);
+                return (function, defaults);
             }
         }
 
@@ -315,7 +362,7 @@ internal sealed unsafe class ForgeScript : ASLScript
     }
 
     /// <summary>Runs a function: its object (for a method) and arguments made into words, its result read back.</summary>
-    internal object? Invoke(BytecodeFunction function, ForgeInstance? self, object?[] arguments)
+    internal object? Invoke(BytecodeFunction function, ForgeInstance? self, object?[] arguments, ReadOnlySpan<object?> defaults = default)
     {
         using ForgeGate.Hold gate = ForgeGate.Enter();
         ForgeCallee* callee = _forge.Prepare(function, out string? reason);
@@ -332,27 +379,35 @@ internal sealed unsafe class ForgeScript : ASLScript
 
         IReadOnlyList<ParameterSymbol> parameters = function.Symbol?.Parameters ?? [];
         int first = self is null ? 0 : 1;
-        var words = new ulong[arguments.Length + first];
-        if (self is not null)
-        {
-            words[0] = (ulong)self.Block;
-        }
+        int count = arguments.Length + defaults.Length;
+        int length = count + first;
+        ulong[]? rented = null;
+        Span<ulong> words = length <= 64
+            ? stackalloc ulong[length]
+            : (rented = ArrayPool<ulong>.Shared.Rent(length)).AsSpan(0, length);
 
         // Each argument held while the rest are made: making one can collect
         int held = 0;
         ulong* f = ForgeStack.Calling;
         try
         {
-            for (int i = 0; i < arguments.Length; i++)
+            if (self is not null)
             {
+                words[0] = (ulong)self.Block;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                object? argument = i < arguments.Length ? arguments[i] : defaults[i - arguments.Length];
+
                 // An object of another script would outlive it here: that script's classes go with it
-                if (arguments[i] is ForgeInstance { From: { } from } && from != this)
+                if (argument is ForgeInstance { From: { } from } && from != this)
                 {
                     throw new ArgumentException($"argument {i + 1} is an object of another script", nameof(arguments));
                 }
 
                 ASLType? type = Seen(i < parameters.Count ? parameters[i].Type : null, function.ParameterTypes[first + i]);
-                ulong word = ForgeValues.ArgumentOf(f, arguments[i], type, i < parameters.Count ? parameters[i].Name : $"argument {i + 1}");
+                ulong word = ForgeValues.ArgumentOf(f, argument, type, i < parameters.Count ? parameters[i].Name : $"argument {i + 1}");
                 words[first + i] = word;
                 if (function.ParameterTypes[first + i].Kind is BytecodeTypeKind.Ptr or BytecodeTypeKind.Struct && word != 0)
                 {
@@ -372,6 +427,10 @@ internal sealed unsafe class ForgeScript : ASLScript
         finally
         {
             ForgeTemporaries.Release(held);
+            if (rented is not null)
+            {
+                ArrayPool<ulong>.Shared.Return(rented);
+            }
         }
     }
 

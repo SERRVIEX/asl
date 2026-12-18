@@ -1,6 +1,5 @@
 #nullable enable
 using System;
-using System.Linq;
 
 namespace ASL.Forge;
 
@@ -37,7 +36,7 @@ internal sealed unsafe class ForgeInstance : ASLInstance
     public override object? Get(string member)
     {
         using ForgeGate.Hold gate = ForgeGate.Enter();
-        if (_script is { } script && Method(script, member, 1) is { } getter)
+        if (_script is { } script && script.FindMethod(_reference.Type, member, 1) is { } getter)
         {
             return script.Invoke(getter, this, []);
         }
@@ -50,7 +49,7 @@ internal sealed unsafe class ForgeInstance : ASLInstance
     public override void Set(string member, object? value)
     {
         using ForgeGate.Hold gate = ForgeGate.Enter();
-        if (_script is { } script && Method(script, member, 2) is { } setter)
+        if (_script is { } script && script.FindMethod(_reference.Type, member, 2) is { } setter)
         {
             script.Invoke(setter, this, [value]);
             return;
@@ -64,12 +63,16 @@ internal sealed unsafe class ForgeInstance : ASLInstance
     /// <inheritdoc/>
     public override object? Call(string method, params object?[] arguments)
     {
+        using ForgeGate.Hold gate = ForgeGate.Enter();
         object?[] passed = arguments ?? [];
         ForgeScript script = Script();
         ObjectDisposedException.ThrowIf(script.IsDisposed, this);
-        (BytecodeFunction function, object?[] full) = ForgeScript.WithDefaults(arity => Method(script, method, arity), passed, 1)
-            ?? throw new ArgumentException($"'{TypeName}' has no method '{method}' taking {passed.Length} argument{(passed.Length == 1 ? "" : "s")}", nameof(method));
-        return script.Invoke(function, this, full);
+        if (_reference.Type is not { } type || script.WithDefaults(method, passed.Length, 1, type) is not (var function, var defaults))
+        {
+            throw new ArgumentException($"'{TypeName}' has no method '{method}' taking {passed.Length} argument{(passed.Length == 1 ? "" : "s")}", nameof(method));
+        }
+
+        return script.Invoke(function, this, passed, defaults);
     }
 
     /// <inheritdoc/>
@@ -105,25 +108,6 @@ internal sealed unsafe class ForgeInstance : ASLInstance
 
     private ForgeScript Script()
         => _script ?? throw new InvalidOperationException("an exception object reads its fields only");
-
-    private BytecodeFunction? Method(ForgeScript script, string member, int arity)
-    {
-        TypeSymbol? type = _reference.Type;
-        for (TypeSymbol? at = type; at is not null; at = at.BaseSymbol)
-        {
-            // A generic's instantiation keeps its methods under the generic's name, the type's arguments last:
-            // `List<int>`'s get is `List.get<int>`
-            string name = at.InstantiatedFrom is { } generic && at.QualifiedName.StartsWith(generic.QualifiedName, StringComparison.Ordinal)
-                ? generic.QualifiedName + "." + member + at.QualifiedName[generic.QualifiedName.Length..]
-                : at.QualifiedName + "." + member;
-            if (script.Module.Functions.FirstOrDefault(f => f.Name == name && f.ParameterTypes.Count == arity) is { } found)
-            {
-                return found;
-            }
-        }
-
-        return null;
-    }
 
     private (RuntimeLayout Layout, int Index, FieldSymbol Field) Field(string member)
     {

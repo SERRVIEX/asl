@@ -31,6 +31,27 @@ the nearest `asl.json`. An `include` list adds shared modules, for example `{"in
 Any .NET program can host ASL by referencing `ASL.csproj`. For examples of compiling a script,
 calling a function, and binding a host API, see [Running and hosting](ASL.md#running-and-hosting).
 
+## Calling native functions every frame
+
+Use `BindBorrowed` for synchronous handlers that finish reading their arguments before they return.
+It takes the same `HostFunction` as `Bind`. Forge reuses exact-length `Value[]` arrays and gives
+nested calls separate buffers.
+
+```csharp
+script.BindBorrowed("Game.Input.read", (_, args) => Value.Int(ReadButton(args[0].Bits)));
+script.BindBorrowed("Game.Events.dispatch", (context, args) =>
+    context.InvokeSpan(args[0].Object, args.AsSpan(1)));
+```
+
+The array is valid only during the call. Copy the values needed for deferred work, or use `Bind`
+when the handler must keep the array. For callbacks, `context.Invoke(callback, existingArgs)`
+uses an existing `Value[]` directly. `InvokeSpan` also accepts a slice or a short collection
+expression such as `[Value.Int(id)]`.
+
+After warm-up, numeric arguments and repeated short strings can cross the Forge bridge without
+managed allocations. New strings, boxed results and arrays constructed by the caller can still
+allocate. Forge manages its own storage for script objects and strings.
+
 ## Compiling scripts into an app
 
 A published app has the scripts it ships compiled into it: its project names them (`ASLShipped`) and imports

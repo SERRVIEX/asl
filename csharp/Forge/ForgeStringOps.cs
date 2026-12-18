@@ -1,12 +1,10 @@
 #nullable enable
 using System;
 using System.Runtime.CompilerServices;
-using System.Linq;
 
 namespace ASL.Forge;
 
 using System.Text;
-using ASL.Runtime;
 
 /// <summary>The string instructions and intrinsics, each as the interpreter answers it (InterpreterStep, Intrinsics).</summary>
 /// <remarks>
@@ -245,15 +243,13 @@ internal static unsafe class ForgeStringOps
 
     public static ForgeInstruction* OfReal(ForgeInstruction* ip, ulong* f)
     {
-        string text = RuntimeRules.TextOfReal(BitConverter.Int64BitsToDouble((long)f[ip->B]));
-        f[ip->A] = (ulong)ForgeStrings.Make(f, text);
+        f[ip->A] = (ulong)ForgeStrings.OfReal(f, BitConverter.Int64BitsToDouble((long)f[ip->B]));
         return ip + 1;
     }
 
     public static ForgeInstruction* OfSingle(ForgeInstruction* ip, ulong* f)
     {
-        string text = RuntimeRules.TextOfSingle((float)BitConverter.Int64BitsToDouble((long)f[ip->B]));
-        f[ip->A] = (ulong)ForgeStrings.Make(f, text);
+        f[ip->A] = (ulong)ForgeStrings.OfReal(f, (float)BitConverter.Int64BitsToDouble((long)f[ip->B]));
         return ip + 1;
     }
 
@@ -403,23 +399,37 @@ internal static unsafe class ForgeStringOps
         return ip + 1;
     }
 
-    // As the interpreter has it: the receiver is the separator, the argument the text split
     public static ForgeInstruction* Split(ForgeInstruction* ip, ulong* f)
     {
-        // text.Split(separator)
-        string text = ForgeStrings.Span(S(f, ip->B)).ToString();
-        string separator = ForgeStrings.Span(S(f, ip->C)).ToString();
-        string[] parts = separator.Length == 0 ? [text] : text.Split(separator, StringSplitOptions.None);
+        // Count non-overlapping matches first so the result array needs no intermediate storage.
+        ReadOnlySpan<char> text = ForgeStrings.Span(S(f, ip->B));
+        ReadOnlySpan<char> separator = ForgeStrings.Span(S(f, ip->C));
+        int matches = separator.IsEmpty ? 0 : text.Count(separator);
         ulong* array = Sweeper.Allocate(
-            f, 2 + parts.Length, Sweeper.Header(Sweeper.KindArray, ForgeArrays.Info(Semantics.TypeKind.String)));
-        array[1] = (ulong)parts.Length;
+            f, 3L + matches, Sweeper.Header(Sweeper.KindArray, ForgeArrays.Info(Semantics.TypeKind.String)));
+        array[1] = 1UL + (ulong)matches;
+
+        // The inputs remain rooted in the frame. Keep the partially filled array alive too,
+        // since creating any piece can trigger collection.
         ForgeTemporaries.Hold(array);
-        for (int i = 0; i < parts.Length; i++)
+        try
         {
-            array[2 + i] = (ulong)ForgeStrings.Make(f, parts[i]);
+            ulong* parts = array + 2;
+            for (int i = 0; i < matches; i++)
+            {
+                int end = text.IndexOf(separator);
+                parts[i] = (ulong)ForgeStrings.Make(f, text[..end]);
+                text = text[(end + separator.Length)..];
+            }
+
+            // Keep the final piece even after a trailing separator or for empty input.
+            parts[matches] = (ulong)ForgeStrings.Make(f, text);
+        }
+        finally
+        {
+            ForgeTemporaries.Release(1);
         }
 
-        ForgeTemporaries.Release(1);
         f[ip->A] = (ulong)array;
         return ip + 1;
     }

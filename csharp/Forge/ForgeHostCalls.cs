@@ -5,6 +5,7 @@ using System.Collections.Generic;
 namespace ASL.Forge;
 
 using ASL.Bytecode;
+using ASL.Image;
 using ASL.Runtime;
 using ASL.Semantics;
 
@@ -36,6 +37,10 @@ internal static unsafe class ForgeHostCalls
     private static readonly List<HostSite?> Sites = [];
     private static readonly Stack<int> FreeSites = [];
     private static readonly Dictionary<int, ScriptContext> Contexts = [];
+
+    // ForgeGate serializes calls. A nested call only sees buffers that have already been returned.
+    // Exact lengths matter to hosts that use arguments.Length to dispatch overloads.
+    private static readonly Stack<Value[]>?[] Available = new Stack<Value[]>?[ASLXFormat.MostOperands + 1];
 
     /// <summary>The context a module's calls go to.</summary>
     public static void Attach(int module, ScriptContext? context)
@@ -87,18 +92,38 @@ internal static unsafe class ForgeHostCalls
     {
         HostSite site = Sites[(int)ip->D]!;
         ScriptContext? context = Contexts.GetValueOrDefault(site.Module);
-        HostFunction? function = context?.Host.Resolve(site.Name, site.Words.Length, ref site.Binding);
-        if (function is null)
+        int count = site.Words.Length;
+        if (context is null || context.Host.Resolve(site.Name, count, ref site.Binding) is not { } entry)
         {
             return ForgeExceptions.Raise(ip, f, "System.NotImplementedException", $"'{site.Name}' has no body");
         }
 
-        // Hosts may retain a nonempty argument array across calls.
-        Value[] arguments = site.Words.Length == 0 ? Array.Empty<Value>() : new Value[site.Words.Length];
+        if (count == 0 || !entry.Borrowed || count >= Available.Length)
+        {
+            return Dispatch(ip, f, site, context, entry.Function, count == 0 ? [] : new Value[count]);
+        }
+
+        Stack<Value[]> pool = Available[count] ??= new Stack<Value[]>();
+        Value[] arguments = pool.TryPop(out Value[]? buffer) ? buffer : new Value[count];
+        try
+        {
+            return Dispatch(ip, f, site, context, entry.Function, arguments);
+        }
+        finally
+        {
+            // Release managed references even when conversion or the native itself failed.
+            Array.Clear(arguments);
+            pool.Push(arguments);
+        }
+    }
+
+    private static ForgeInstruction* Dispatch(ForgeInstruction* ip, ulong* f, HostSite site,
+        ScriptContext context, HostFunction function, Value[] arguments)
+    {
+        int owner = ((ForgeCallee*)f[ForgeStack.CalleeWord])->Owner;
         for (int i = 0; i < arguments.Length; i++)
         {
             ulong word = f[site.Words[i]];
-            int owner = ((ForgeCallee*)f[ForgeStack.CalleeWord])->Owner;
             if (site.Kinds[i] >= KindStruct)
             {
                 if (word != 0) arguments[i] = ForgeValues.StructOf((ulong*)word, ForgeTypes.TypeOf(site.Kinds[i] - KindStruct), owner);
@@ -119,7 +144,7 @@ internal static unsafe class ForgeHostCalls
         ForgeStack.Calling = f;
         try
         {
-            produced = function(context!, arguments);
+            produced = function(context, arguments);
         }
         catch (Exception thrown)
         {
