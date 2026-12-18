@@ -313,9 +313,8 @@ impl ForgeDynamicCalls {
         }
 
         let module = ForgeModule::of((*caller).module).expect("the caller's module");
-        let r#type = ForgeTypes::type_of(*target as u32 as i32);
-        let qualified = Self::qualified_member(&r#type, "$close");
-        let Some(method) = module.function_named(&qualified, 1) else {
+        let id = *target as u32 as i32;
+        let Some(method) = module.closer_of(id, || Self::qualified_member(&ForgeTypes::type_of(id), "$close")) else {
             return ip.add(1);
         };
 

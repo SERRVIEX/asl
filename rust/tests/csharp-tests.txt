@@ -1,3 +1,8 @@
+ASL.Tests.Unit.AOTTests.ShippedCodeRunsCompiledAndAnAddonBesideItInterpreted
+ASL.Tests.Unit.AOTTests.CompiledFunctionsCallEachOther
+ASL.Tests.Unit.AOTTests.ACompiledLoopStopsAtTheTimeLimit
+ASL.Tests.Unit.AOTTests.CompiledRecursionStopsBeforeTheStackEnds
+ASL.Tests.Unit.AOTTests.TheSameProgramIsWrittenTheSameEveryTime
 ASL.Tests.Unit.ASLApiTests.CamelCaseEntriesGiveTheirAnswer(name: "program_main", expected: "31", source: "module Game; class Program { public static functio"···)
 ASL.Tests.Unit.ASLApiTests.CamelCaseEntriesGiveTheirAnswer(name: "loose_main", expected: "7", source: "function main(): int { return 7; }")
 ASL.Tests.Unit.ASLApiTests.CamelCaseEntriesGiveTheirAnswer(name: "generated_main_avoids_user_names", expected: "15", source: "function main(): int { return 7; } const main1 = 8"···)
@@ -89,26 +94,31 @@ ASL.Tests.Unit.ASLXContainerTests.StringCountMustUseCanonicalEncoding
 ASL.Tests.Unit.ASLXTests.ACompiledFileRunsAsTheSourceDoes
 ASL.Tests.Unit.ASLXTests.TheHeaderSaysWhatTheFileIs
 ASL.Tests.Unit.ASLXTests.ReadingAndWritingAgainGivesTheSameBytes
-ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "calls.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "arrays.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "properties.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "concurrency.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "tight.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "dynamiclookup.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "packedstructs.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "mandelbrot.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "calls.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "everything.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "nestedstructs.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "dispatch.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structstorage.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "nbody.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structsofany.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structs.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "inheritance.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "nqueens.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structvalues.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "loops.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "generics.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "astar.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "methods.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "farm_hud.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "closures.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structinlining.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "stress.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "interfaces.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "ui.asl")
@@ -119,24 +129,19 @@ ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "builtins.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "elements.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "recursion.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "genericstructs.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "floats.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "objects.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "components.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "bulkcopy.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structplaces.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "screen.asl")
+ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structcopies.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "binarytrees.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "sort.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "semantics.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "stdlib.asl")
 ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "benchmark.asl")
-ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "genericstructs.asl")
-ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "nestedstructs.asl")
-ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "floats.asl")
-ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "packedstructs.asl")
-ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structplaces.asl")
-ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structsofany.asl")
-ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structvalues.asl")
-ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structcopies.asl")
-ASL.Tests.Unit.ASLXTests.EveryCorpusProgramCompilesToAFileTheVerifierPasses(name: "structinlining.asl")
 ASL.Tests.Unit.ASLXTests.TheSameSourceCompilesToTheSameBytes
 ASL.Tests.Unit.ASLXTests.StrippingDropsTheDebugInformationAndStillRuns
 ASL.Tests.Unit.ASLXTests.TheCacheGivesBackTheFileForTheSameSourceSet
@@ -333,6 +338,11 @@ ASL.Tests.Unit.ForgeBitwiseTests.DifferentIntermediateWidthsAreNotFused(left: Fa
 ASL.Tests.Unit.ForgeBitwiseTests.DifferentIntermediateWidthsAreNotFused(left: True)
 ASL.Tests.Unit.ForgeBitwiseTests.SourceAndImagesPreserveMaskAndShiftResults(image: False)
 ASL.Tests.Unit.ForgeBitwiseTests.SourceAndImagesPreserveMaskAndShiftResults(image: True)
+ASL.Tests.Unit.ForgeBorrowedCallTests.WarmNativeAndCallbackRoundTripsAllocateNoManagedMemory(image: False)
+ASL.Tests.Unit.ForgeBorrowedCallTests.WarmNativeAndCallbackRoundTripsAllocateNoManagedMemory(image: True)
+ASL.Tests.Unit.ForgeBorrowedCallTests.ReentrantNativeKeepsTheOuterArgumentsUntilItReturns
+ASL.Tests.Unit.ForgeBorrowedCallTests.RebindingChangesOwnershipAtTheNextCallEvenAfterAnException
+ASL.Tests.Unit.ForgeBorrowedCallTests.LargeCallbackFramesReturnTheirBuffersAndReleaseReferenceArgumentsAfterThrowing
 ASL.Tests.Unit.ForgeBulkCopyTests.PrimitiveCopiesKeepTheirTypeValuesAndIndependentStorageAcrossChunksAndImages(type: "byte", value: "(byte)255", expected: "255", shape: "i8")
 ASL.Tests.Unit.ForgeBulkCopyTests.PrimitiveCopiesKeepTheirTypeValuesAndIndependentStorageAcrossChunksAndImages(type: "bool", value: "true", expected: "true", shape: "i1")
 ASL.Tests.Unit.ForgeBulkCopyTests.PrimitiveCopiesKeepTheirTypeValuesAndIndependentStorageAcrossChunksAndImages(type: "char", value: "'😀'", expected: "😀", shape: "i32")
@@ -388,6 +398,11 @@ ASL.Tests.Unit.ForgeFrameCompactionTests.DeletedRegisterNumbersDoNotReserveFrame
 ASL.Tests.Unit.ForgeFrameCompactionTests.AnUnusedNumericSlotInTheMiddleDoesNotShiftLiveValuesOrRoots
 ASL.Tests.Unit.ForgeFrameCompactionTests.ReferenceStructAndRefOutLocalsRemainLiveAcrossCallsCollectionsAndUnwind(image: False)
 ASL.Tests.Unit.ForgeFrameCompactionTests.ReferenceStructAndRefOutLocalsRemainLiveAcrossCallsCollectionsAndUnwind(image: True)
+ASL.Tests.Unit.ForgeGameFrameTests.AWarmFrameAllocatesNoManagedMemory(image: False)
+ASL.Tests.Unit.ForgeGameFrameTests.AWarmFrameAllocatesNoManagedMemory(image: True)
+ASL.Tests.Unit.ForgeHostStringTests.ConstantsAndHeapCopiesShareManagedTextAcrossCollections
+ASL.Tests.Unit.ForgeHostStringTests.AlternatingHashCollisionsKeepTheirOwnValuesWithoutAllocating
+ASL.Tests.Unit.ForgeHostStringTests.ManagedCopiesBelongToOneScriptAndNeverRetainLargePayloads
 ASL.Tests.Unit.ForgeHostTests.HostCallsPromisesAndHandlesPrintWhatTheyShould
 ASL.Tests.Unit.ForgeInstructionTests.TargetsHaveIndependentStorageAndSupportBothDirectionsSelfAndNull
 ASL.Tests.Unit.ForgeInstructionTests.FinalizedCodePreservesLoopsInvokeContinuationsAndExceptionTargets(image: False)
@@ -406,11 +421,18 @@ ASL.Tests.Unit.ForgeJsonRoundTripTests.PreservesValuesAndErrors(expected: "[[],[
 ASL.Tests.Unit.ForgeJsonRoundTripTests.PreservesValuesAndErrors(expected: "Converting circular structure to JSON", source: "import { Exception } from System;\nconst value: an"···)
 ASL.Tests.Unit.ForgeJsonRoundTripTests.PreservesValuesAndErrors(expected: "Unexpected token 'f' in JSON at position 6", source: "import { Exception } from System;\ntry { return JS"···)
 ASL.Tests.Unit.ForgeLoopCompactionTests.FusedLoopHasNoDuplicateBranchAndStillCancels
+ASL.Tests.Unit.ForgeNamedCallTests.WarmNamedCallsReuseDefaultsWithoutHoldingTheCallersArguments
+ASL.Tests.Unit.ForgeNamedCallTests.LargeCallReturnsItsBufferAfterArgumentConversionFails
 ASL.Tests.Unit.ForgeOwnerStorageTests.AccountingStaysIndependentAcrossOwnerPages
 ASL.Tests.Unit.ForgeOwnerStorageTests.CancellationCrossesPagesForBothTheCallerAndCallee
 ASL.Tests.Unit.ForgeOwnerStorageTests.AReusedOwnerHasFreshLimitsAccountingAndCancellation
 ASL.Tests.Unit.ForgeRegisterTests.LongExpressionUsesAConstantSizeFrameAndPreservesEveryIntermediate
 ASL.Tests.Unit.ForgeRegisterTests.CrossBlockValuesAndAddressesKeepDedicatedWords
+ASL.Tests.Unit.ForgeStringAllocationTests.TypedAndBoxedRealsKeepTheirPrecisionAndInvariantSpelling
+ASL.Tests.Unit.ForgeStringAllocationTests.BoxedEnumsKeepTheMemberNameOrTheNumericFallback
+ASL.Tests.Unit.ForgeStringAllocationTests.SplitKeepsEveryPieceAcrossCollection
+ASL.Tests.Unit.ForgeStringAllocationTests.FormattingAndSplittingDoNotAllocateManagedTemporaries(image: False)
+ASL.Tests.Unit.ForgeStringAllocationTests.FormattingAndSplittingDoNotAllocateManagedTemporaries(image: True)
 ASL.Tests.Unit.ForgeStringJoinTests.StringJoinsAllocateOnlyTheTwoResultsPerIteration(image: False)
 ASL.Tests.Unit.ForgeStringJoinTests.StringJoinsAllocateOnlyTheTwoResultsPerIteration(image: True)
 ASL.Tests.Unit.ForgeStringJoinTests.StringJoinsPreserveOrderAcrossTheOperandLimit(image: False)
@@ -1383,6 +1405,7 @@ ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "Inaccess
 ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "DuplicateLocal")
 ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "CyclicBase")
 ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "ExtendsFinal")
+ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "StructInItself")
 ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "StructHasBase")
 ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "AbstractInConcrete")
 ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "NotImplemented")
@@ -1466,7 +1489,6 @@ ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "SelfAssi
 ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "SelfComparison")
 ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "UnusedPrivate")
 ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "IntegerDivision")
-ASL.Tests.Unit.SyntaxTests.EachDiagnosticIsReportedForItsMistake(name: "StructInItself")
 ASL.Tests.Unit.SyntaxTests.AnIgnoreCommentQuietsTheLintItCovers(source: "function f(a: bool, b: bool): int {\n    // asl-ig"···)
 ASL.Tests.Unit.SyntaxTests.AnIgnoreCommentQuietsTheLintItCovers(source: "function f(a: bool, b: bool): int {\n    return a "···)
 ASL.Tests.Unit.SyntaxTests.AnIgnoreCommentQuietsTheLintItCovers(source: "import { Tag } from React; import { View } from Re"···)
@@ -1536,11 +1558,6 @@ ASL.Tests.Unit.TypeSystemTests.LookupReachesTheBaseWhenTheDerivedTypeDoesNotDecl
 ASL.Tests.Unit.TypeSystemTests.DerivesFromFollowsBothTheBaseChainAndInterfaces
 ASL.Tests.Unit.TypeSystemTests.ASignatureIsNameAndParametersAndNotTheReturnType
 ASL.Tests.Unit.TypeSystemTests.AQualifiedNameWalksTheContainers
-ASL.Tests.Unit.AOTTests.ACompiledLoopStopsAtTheTimeLimit
-ASL.Tests.Unit.AOTTests.CompiledFunctionsCallEachOther
-ASL.Tests.Unit.AOTTests.CompiledRecursionStopsBeforeTheStackEnds
-ASL.Tests.Unit.AOTTests.ShippedCodeRunsCompiledAndAnAddonBesideItInterpreted
-ASL.Tests.Unit.AOTTests.TheSameProgramIsWrittenTheSameEveryTime
 ASL.Tests.Library.ArrayMethodTests.EachCaseGivesWhatTypeScriptGives(name: "map")
 ASL.Tests.Library.ArrayMethodTests.EachCaseGivesWhatTypeScriptGives(name: "mapOnJson")
 ASL.Tests.Library.ArrayMethodTests.EachCaseGivesWhatTypeScriptGives(name: "filterReduceSomeOnAny")

@@ -105,7 +105,7 @@ public class ForgeStringAllocationTests
                     const parts = text.split("::");
                     total += parts[0].length + parts[1].length + parts[2].length;
                 }
-                return total;
+                return total + 1000000;
             }
             """;
         using ASLScript script = image ? ASLScript.Load(ASLX.Compile(source).Bytes) : ASLScript.Forge(source);
@@ -113,7 +113,8 @@ public class ForgeStringAllocationTests
         script.Call<int>("work", 512);
         ASLRuntime.Collect();
 
-        // Subtract the fixed cost of entering the script and returning its integer result.
+        // Subtract the fixed cost of entering the script and returning its integer result (past the small ints kept
+        // boxed, so both calls box theirs).
         long start = GC.GetAllocatedBytesForCurrentThread();
         int empty = script.Call<int>("work", 0);
         long fixedBytes = GC.GetAllocatedBytesForCurrentThread() - start;
@@ -121,8 +122,8 @@ public class ForgeStringAllocationTests
         int total = script.Call<int>("work", 256);
         long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
 
-        Assert.Equal(0, empty);
-        Assert.Equal(3 * (10 * 3 + 90 * 4 + 156 * 5), total);
+        Assert.Equal(1000000, empty);
+        Assert.Equal(1000000 + 3 * (10 * 3 + 90 * 4 + 156 * 5), total);
         Assert.Equal(fixedBytes, bytes);
     }
 }

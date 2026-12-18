@@ -4,6 +4,7 @@ using System;
 namespace ASL.Forge;
 
 using System.Globalization;
+using System.Linq;
 using ASL.Bytecode;
 using ASL.Runtime;
 using ASL.Semantics;
@@ -285,14 +286,23 @@ internal static unsafe class ForgeValues
         }
     }
 
+    // The small ints and both bools, boxed once: what a script's answer to the host usually is (a count, a flag, 0 or
+    // 1 for "cancel"), handed over with no garbage
+    private const int SmallestBoxed = -128;
+    private static readonly object[] BoxedInts = [.. Enumerable.Range(SmallestBoxed, 1152).Select(n => (object)n)];
+    private static readonly object BoxedTrue = true, BoxedFalse = false;
+
+    private static object Boxed(int value)
+        => (uint)(value - SmallestBoxed) < (uint)BoxedInts.Length ? BoxedInts[value - SmallestBoxed] : value;
+
     /// <summary>A word as a plain host value, read as the type the script declares it.</summary>
     public static object? ObjectOf(ulong word, ASLType? type, ForgeScript? script) => type switch
     {
         null => ObjectOfReference((ulong*)word, script),
         { Kind: TypeKind.Void } => null,
-        { Kind: TypeKind.Bool } => word != 0,
+        { Kind: TypeKind.Bool } => word != 0 ? BoxedTrue : BoxedFalse,
         { Kind: TypeKind.Byte } => (byte)word,
-        { Kind: TypeKind.Int } => (int)(long)word,
+        { Kind: TypeKind.Int } => Boxed((int)(long)word),
         { Kind: TypeKind.Long } => (long)word,
         { Kind: TypeKind.Float } => (float)BitConverter.UInt64BitsToDouble(word),
         { Kind: TypeKind.Double } => BitConverter.UInt64BitsToDouble(word),

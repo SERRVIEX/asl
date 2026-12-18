@@ -165,7 +165,9 @@ public sealed class ForeignEntry
         string qualified = Module + "." + Name;
         foreach (Member member in _members)
         {
-            host.Bind(qualified + "." + member.Name, member.Arity, member.Body);
+            // Getters, setters and instance methods (given a copy) never keep the argument array: Forge lends them one
+            if (member.IsStatic) host.Bind(qualified + "." + member.Name, member.Arity, member.Body);
+            else host.BindBorrowed(qualified + "." + member.Name, member.Arity, member.Body);
         }
     }
 

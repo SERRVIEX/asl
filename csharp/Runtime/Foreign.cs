@@ -58,8 +58,9 @@ public sealed class Foreign<T>
         ArgumentNullException.ThrowIfNull(read);
 
         // One argument: the receiver. The setter of the same property takes two, which is the whole
-        // reason the host table knows about arity.
-        _host.Bind($"{_type}.{member}", 1, (_, a) => Self(a) is { } self ? read(self) : default);
+        // reason the host table knows about arity. Getters, setters and methods never keep the argument
+        // array (methods get a copy of it), so Forge lends them one it reuses.
+        _host.BindBorrowed($"{_type}.{member}", 1, (_, a) => Self(a) is { } self ? read(self) : default);
         return this;
     }
 
@@ -71,7 +72,7 @@ public sealed class Foreign<T>
     {
         ArgumentNullException.ThrowIfNull(write);
 
-        _host.Bind($"{_type}.{member}", 2, (_, a) =>
+        _host.BindBorrowed($"{_type}.{member}", 2, (_, a) =>
         {
             if (Self(a) is { } self)
             {
@@ -93,7 +94,7 @@ public sealed class Foreign<T>
     {
         ArgumentNullException.ThrowIfNull(body);
 
-        _host.Bind($"{_type}.{member}", parameters + 1, (_, a) =>
+        _host.BindBorrowed($"{_type}.{member}", parameters + 1, (_, a) =>
             Self(a) is { } self ? body(self, a[1..]) : default);
 
         return this;

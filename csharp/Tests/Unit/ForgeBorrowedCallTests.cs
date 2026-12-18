@@ -57,14 +57,22 @@ public class ForgeBorrowedCallTests
         }
 
         long expected = 512L * (12 + 5) + 511L * 512 / 2;
-        Assert.Equal(expected, RoundTrips());
+        // Warm: the JIT done with these paths, and the heap grown to what they need and collected
+        for (int round = 0; round < 3; round++)
+        {
+            Assert.Equal(expected, RoundTrips());
+            ASLRuntime.Collect();
+        }
+
+        empty = 0;
+        names = 0;
         long start = GC.GetAllocatedBytesForCurrentThread();
         long result = RoundTrips();
         long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
 
         Assert.Equal(expected, result);
-        Assert.Equal(1024, empty);
-        Assert.Equal(1024, names);
+        Assert.Equal(512, empty);
+        Assert.Equal(512, names);
         Assert.Equal(0, allocated);
     }
 

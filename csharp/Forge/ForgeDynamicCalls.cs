@@ -234,11 +234,7 @@ internal static unsafe class ForgeDynamicCalls
         var caller = (ForgeCallee*)f[ForgeStack.CalleeWord];
         if (target == null) return ip + 1;
         ForgeModule module = ForgeModule.Of(caller->Module)!;
-        TypeSymbol type = ForgeTypes.TypeOf((int)(uint)*target);
-        string qualified = type.InstantiatedFrom is { } generic && type.QualifiedName.StartsWith(generic.QualifiedName, System.StringComparison.Ordinal)
-            ? generic.QualifiedName + ".$close" + type.QualifiedName[generic.QualifiedName.Length..]
-            : type.QualifiedName + ".$close";
-        BytecodeFunction? method = module.FunctionNamed(qualified, 1);
+        BytecodeFunction? method = module.CloserOf((int)(uint)*target);
         if (method is null) return ip + 1;
         ForgeCallee* callee = module.Prepare(method, out string? reason);
         if (callee == null) return ForgeExceptions.Raise(ip, f, "System.NotSupportedException", $"iterator cannot close: {reason}");

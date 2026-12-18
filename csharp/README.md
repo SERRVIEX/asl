@@ -48,9 +48,29 @@ when the handler must keep the array. For callbacks, `context.Invoke(callback, e
 uses an existing `Value[]` directly. `InvokeSpan` also accepts a slice or a short collection
 expression such as `[Value.Int(id)]`.
 
-After warm-up, numeric arguments and repeated short strings can cross the Forge bridge without
-managed allocations. New strings, boxed results and arrays constructed by the caller can still
-allocate. Forge manages its own storage for script objects and strings.
+After warm-up, numeric arguments and repeated short strings (up to 128 characters) cross the Forge
+bridge without managed allocations, and so do a `foreach` and numbers made text. `script.Call`
+hands back the small ints (-128 to 1023) and both bools already boxed; a larger number is boxed
+each time. Forge keeps script objects and strings in its own storage.
+
+An array crosses as a copy: Forge copies a `ScriptArray` a native returns, or passes to a callback,
+into the script's own storage at once, and never keeps it. So a native that returns a few numbers
+every frame can fill the same `ScriptArray` each time and return it:
+
+```csharp
+var position = new ScriptArray(3, new FieldShape(8, false) { IsNumber = true });
+script.BindBorrowed("Game.Bots.position", (_, args) =>
+{
+    Vector3 at = Bots[(int)args[0].Bits].Position;
+    position.Write(0, Value.Real2(at.X));
+    position.Write(1, Value.Real2(at.Y));
+    position.Write(2, Value.Real2(at.Z));
+    return Value.Ref(position);
+});
+```
+
+One array must not be used twice in the same call's arguments (both would read what was written
+last). An array a script passes to a native still arrives as a new `ScriptArray`.
 
 ## Compiling scripts into an app
 

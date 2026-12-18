@@ -21,6 +21,18 @@ if '--clear' in sys.argv:
 
 # What is about .NET itself, with nothing in Rust to test
 only_csharp = {
+    # The C# host API's own buffers and .NET's garbage: a Rust native borrows its arguments as a slice already
+    'ASL.Tests.Unit.ForgeBorrowedCallTests.LargeCallbackFramesReturnTheirBuffersAndReleaseReferenceArgumentsAfterThrowing': "C#'s pooled Value[]",
+    'ASL.Tests.Unit.ForgeBorrowedCallTests.RebindingChangesOwnershipAtTheNextCallEvenAfterAnException': "C#'s pooled Value[]",
+    'ASL.Tests.Unit.ForgeBorrowedCallTests.ReentrantNativeKeepsTheOuterArgumentsUntilItReturns': "C#'s pooled Value[]",
+    'ASL.Tests.Unit.ForgeBorrowedCallTests.WarmNativeAndCallbackRoundTripsAllocateNoManagedMemory': ".NET's garbage",
+    'ASL.Tests.Unit.ForgeGameFrameTests.AWarmFrameAllocatesNoManagedMemory': ".NET's garbage",
+    'ASL.Tests.Unit.ForgeHostStringTests.AlternatingHashCollisionsKeepTheirOwnValuesWithoutAllocating': "C#'s managed copies of strings",
+    'ASL.Tests.Unit.ForgeHostStringTests.ConstantsAndHeapCopiesShareManagedTextAcrossCollections': "C#'s managed copies of strings",
+    'ASL.Tests.Unit.ForgeHostStringTests.ManagedCopiesBelongToOneScriptAndNeverRetainLargePayloads': "C#'s managed copies of strings",
+    'ASL.Tests.Unit.ForgeNamedCallTests.LargeCallReturnsItsBufferAfterArgumentConversionFails': "C#'s pooled call frames",
+    'ASL.Tests.Unit.ForgeNamedCallTests.WarmNamedCallsReuseDefaultsWithoutHoldingTheCallersArguments': ".NET's garbage",
+    'ASL.Tests.Unit.ForgeStringAllocationTests.FormattingAndSplittingDoNotAllocateManagedTemporaries': ".NET's garbage",
     'ASL.Tests.Unit.LimitTests.TheGarbageCollectorsPausesAreNotTheScriptsTime': ".NET's garbage collector; Rust has none",
 }
 

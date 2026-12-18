@@ -580,8 +580,9 @@ pub(crate) fn round_trip_invariant(value: f64) -> String {
         return if value > 0.0 { "Infinity".to_string() } else { "-Infinity".to_string() };
     }
 
+    // .NET's shortest text: fixed up to 17 digits left of the point (1E+17 is the first written with an exponent)
     let (negative, digits, scale) = shortest_digits(value);
-    general_text(negative, &digits, scale, 15, 'E', 2)
+    general_text(negative, &digits, scale, 17, 'E', 2)
 }
 
 // A double's shortest round-trip digits, and where its point is: value = 0.digits * 10^scale
@@ -1258,7 +1259,9 @@ mod tests {
     #[allow(clippy::approx_constant)] // 3.14159 is a number to format, not π
     fn numbers_format_as_dotnet_writes_them() {
         assert_eq!(round_trip_invariant(0.1), "0.1");
-        assert_eq!(round_trip_invariant(1e15), "1E+15");
+        assert_eq!(round_trip_invariant(1e15), "1000000000000000");
+        assert_eq!(round_trip_invariant(1e16), "10000000000000000");
+        assert_eq!(round_trip_invariant(1e17), "1E+17");
         assert_eq!(round_trip_invariant(1e14), "100000000000000");
         assert_eq!(round_trip_invariant(0.0001), "0.0001");
         assert_eq!(round_trip_invariant(0.00001), "1E-05");

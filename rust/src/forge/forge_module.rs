@@ -104,6 +104,8 @@ pub struct ForgeModule {
     disposed: Cell<bool>,
     found: RefCell<HashMap<usize, FunctionRef>>,
     named: RefCell<HashMap<(String, i32), FunctionRef>>,
+    // Each iterator class's $close (None: it has none), by type id: a foreach's end asks it every time
+    closers: RefCell<HashMap<i32, Option<FunctionRef>>>,
     // The types the module's code knows, by qualified name: what reflection reads a Type's members from
     types_by_name: RefCell<HashMap<String, TypeSymbol>>,
     // The types `typeof` names in the module's code: what reflection knows besides the ones it makes and calls
@@ -186,6 +188,7 @@ impl ForgeModule {
             disposed: Cell::new(false),
             found: RefCell::new(HashMap::new()),
             named: RefCell::new(HashMap::new()),
+            closers: RefCell::new(HashMap::new()),
             types_by_name: RefCell::new(HashMap::new()),
             types_asked: RefCell::new(Vec::new()),
             array_casts: RefCell::new(Vec::new()),
@@ -618,6 +621,17 @@ impl ForgeModule {
         }
 
         named.get(&(name.to_string(), arity)).cloned()
+    }
+
+    /// The `$close` of an iterator of this class (its type id), or None when it has none.
+    pub fn closer_of(&self, r#type: i32, name: impl FnOnce() -> String) -> Option<FunctionRef> {
+        if let Some(closer) = self.closers.borrow().get(&r#type) {
+            return closer.clone();
+        }
+
+        let closer = self.function_named(&name(), 1);
+        self.closers.borrow_mut().insert(r#type, closer.clone());
+        closer
     }
 
     /// A class's id, carried in each of its objects' headers (ForgeTypes).

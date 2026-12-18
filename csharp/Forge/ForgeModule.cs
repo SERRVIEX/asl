@@ -68,6 +68,8 @@ public sealed unsafe class ForgeModule : IDisposable
     private bool _disposed;
     private readonly Dictionary<nint, BytecodeFunction> _found = [];
     private readonly Dictionary<(string Name, int Arity), BytecodeFunction> _named = [];
+    // Each iterator class's $close (null: it has none), by type id: a foreach's end asks it every time
+    private readonly Dictionary<int, BytecodeFunction?> _closers = [];
     // The types the module's code knows, by qualified name: what reflection reads a Type's members from
     private readonly Dictionary<string, TypeSymbol> _typesByName = new(StringComparer.Ordinal);
     // The types `typeof` names in the module's code: what reflection knows besides the ones it makes and calls
@@ -474,6 +476,26 @@ public sealed unsafe class ForgeModule : IDisposable
     internal IEnumerable<TypeSymbol> Creatable()
         => (_module?.Functions ?? []).Where(function => function.Symbol is { Name: Binder.CreateFunction, IsStatic: true })
             .Select(function => function.Symbol!.Container).OfType<TypeSymbol>();
+
+    /// <summary>The <c>$close</c> of an iterator of this class (its type id), or null when it has none.</summary>
+    internal BytecodeFunction? CloserOf(int type)
+    {
+        lock (_closers)
+        {
+            if (!_closers.TryGetValue(type, out BytecodeFunction? closer))
+            {
+                // A generic's instantiation keeps its methods under the generic's name, the type's arguments last
+                TypeSymbol symbol = ForgeTypes.TypeOf(type);
+                string qualified = symbol.QualifiedName;
+                string name = symbol.InstantiatedFrom is { } generic && qualified.StartsWith(generic.QualifiedName, StringComparison.Ordinal)
+                    ? generic.QualifiedName + ".$close" + qualified[generic.QualifiedName.Length..]
+                    : qualified + ".$close";
+                _closers[type] = closer = FunctionNamed(name, 1);
+            }
+
+            return closer;
+        }
+    }
 
     /// <summary>A function by its qualified name and how many it takes (an object counted): what a method called on an
     /// <c>any</c> is found as; null when this module has none.</summary>

@@ -84,13 +84,13 @@ impl RuntimeRules {
             return "-Infinity".to_string();
         }
 
-        RuntimeRules::pointed(RuntimeRules::round_trip(format!("{:e}", value), value == 0.0, 15))
+        RuntimeRules::pointed(RuntimeRules::round_trip(format!("{:e}", value), value == 0.0, 17))
     }
 
     /// A float as text: its own shortest digits (0.33333334), not the double it widens to.
     pub(crate) fn text_of_single(value: f32) -> String {
         if value.is_finite() {
-            RuntimeRules::pointed(RuntimeRules::round_trip(format!("{:e}", value), value == 0.0, 7))
+            RuntimeRules::pointed(RuntimeRules::round_trip(format!("{:e}", value), value == 0.0, 9))
         } else {
             RuntimeRules::text_of_real(value as f64)
         }
@@ -206,14 +206,18 @@ mod tests {
         assert_eq!(RuntimeRules::text_of_real(0.1), "0.1");
         assert_eq!(RuntimeRules::text_of_real(0.0001), "0.0001");
         assert_eq!(RuntimeRules::text_of_real(0.00001), "1E-05");
-        assert_eq!(RuntimeRules::text_of_real(1e15), "1E+15");
+        assert_eq!(RuntimeRules::text_of_real(1e15), "1000000000000000.0");
+        assert_eq!(RuntimeRules::text_of_real(1e16), "10000000000000000.0");
+        assert_eq!(RuntimeRules::text_of_real(1e17), "1E+17");
         assert_eq!(RuntimeRules::text_of_real(123456789012345.0), "123456789012345.0");
         assert_eq!(RuntimeRules::text_of_real(1.5e300), "1.5E+300");
         assert_eq!(RuntimeRules::text_of_real(f64::NAN), "NaN");
         assert_eq!(RuntimeRules::text_of_real(f64::NEG_INFINITY), "-Infinity");
         assert_eq!(RuntimeRules::text_of_single(1.0f32 / 3.0), "0.33333334");
         assert_eq!(RuntimeRules::text_of_single(16777216.0), "16777216.0");
-        assert_eq!(RuntimeRules::text_of_single(1e7), "1E+07");
+        assert_eq!(RuntimeRules::text_of_single(1e7), "10000000.0");
+        assert_eq!(RuntimeRules::text_of_single(1e8), "100000000.0");
+        assert_eq!(RuntimeRules::text_of_single(1e9), "1E+09");
         assert_eq!(RuntimeRules::text_of_real(1234567890123456.0), "1234567890123456.0");
         assert_eq!(RuntimeRules::text_of_real(-0.0), "-0.0");
     }
